@@ -12,9 +12,33 @@ MODEL_TOKEN_RE = re.compile(r"[A-Za-z]{1,6}[- ]?\d{1,5}[A-Za-z0-9\-/.]*|\d+[A-Za
 SERIES_WORDS = {"professional"}
 STORAGE_BARE_RE = re.compile(r"^(64|128|256|512|1024|2048)$")
 VARIANT_WORDS = {
-    "color": ["black", "white", "blue", "red", "green", "gray", "grey", "silver", "gold", "чорний", "білий", "синій", "сірий", "черный", "белый", "серый", "schwarz", "weiß", "blau"],
-    "kit": ["solo", "body only", "bare tool", "без акб", "без акумулятора", "l-boxx", "kit", "набір", "набор"],
-    "storage_gb": [r"\b(\d{2,4})\s?(gb|гб|tb|тб)\b", r"(?<![\w.])(64|128|256|512|1024|2048)(?![\w.])"],
+    "color": [
+        "black", "white", "blue", "red", "green", "gray", "grey", "silver", "gold",
+        "чорний", "білий", "синій", "сірий", "черный", "белый", "серый",
+        "schwarz", "weiß", "blau",
+    ],
+    "kit": [
+        "solo", "body only", "bare tool", "tool only", "unit only",
+        "без акб", "без акумулятора", "каркас", "ohne akku",
+        "l-boxx", "combo kit", "kit", "набір", "набор",
+    ],
+    "storage_gb": [
+        r"\b(\d{2,4})\s?(gb|гб|tb|тб)\b",
+        r"(?<![\w.])(64|128|256|512|1024|2048)(?![\w.])",
+    ],
+    "battery_capacity_ah": [
+        r"(?<![\w.,])(\d{1,2}(?:[.,]\d)?)\s*(?:ah|а·г|аг|ач)(?![\w])",
+    ],
+    "region": [
+        r"\((eu|us|uk|jp|cn|hk|in|ua|global)\)",
+        r"\b(eu|us|uk|jp|global)\s+version\b",
+        r"\b(LL/A|ZD/A|FD/A|CH/A|ZA/A|J/A|B/A|HN/A|ZP/A|KH/A|AE/A|AA/A|TH/A|MY/A|SG/A|VN/A|ID/A|TU/A|PM/A|RO/A|SE/A|GR/A|PL/A|CZ/A|HU/A|RM/A|SL/A|SO/A|D/A|F/A|IP/A|Q/A|QL/A|QM/A|FN/A|Y/A|T/A|TX/A|TY/A|TZ/A|X/A|C/A|VC/A|E/A|LA/A|LE/A|BZ/A|BR/A|BE/A)\b",
+    ],
+}
+_KIT_PACK_RE = re.compile(r"\b(\d+)\s*[xх×]\s*(\d+(?:[.,]\d+)?)\s*(?:ah|а·г|аг|ач)\b", re.I)
+_STOP_MODEL_WORDS = {
+    w for axis in ("color", "kit") for w in VARIANT_WORDS[axis]
+    if not (w.startswith(r"\b") or w.startswith("(?<!") or w.startswith(r"\("))
 }
 TRANSLIT = str.maketrans({"а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p", "с": "c", "т": "t", "х": "x", "у": "y",
                           "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X", "У": "Y"})
@@ -55,15 +79,44 @@ def extract_model(text: str, brand: str | None) -> tuple[str | None, list[str]]:
         t = re.sub(re.escape(brand), " ", t, flags=re.I)
     # fix mixed-script codes like "GSR 12V-35" typed with Cyrillic letters: translit only tokens that mix digits and Cyrillic
     t_lat = " ".join(tok.translate(TRANSLIT) if re.search(r"[А-Яа-я]", tok) and re.search(r"\d", tok) else tok for tok in t.split())
-    variant_tokens = []
+    variant_tokens: list[str] = []
+    seen_axes: set[str] = set()
+
+    def _add_vt(axis: str, val: str) -> None:
+        tok = f"{axis}={val}"
+        if tok not in variant_tokens:
+            variant_tokens.append(tok)
+        seen_axes.add(axis)
+
     for axis, words in VARIANT_WORDS.items():
         for w in words:
-            if w.startswith(r"\b") or w.startswith("(?<!"):
+            if w.startswith(r"\b") or w.startswith("(?<!") or w.startswith(r"\("):
                 m = re.search(w, t_lat, re.I)
-                if m:
-                    variant_tokens.append(f"{axis}={m.group(1)}")
+                if not m:
+                    continue
+                if axis == "storage_gb":
+                    num = int(m.group(1))
+                    unit = (m.group(2) if m.lastindex and m.lastindex >= 2 else "").lower()
+                    if unit in ("tb", "тб"):
+                        num *= 1024
+                    if "storage_gb" not in seen_axes:
+                        _add_vt("storage_gb", str(num))
+                elif axis == "battery_capacity_ah":
+                    try:
+                        val = float(m.group(1).replace(",", "."))
+                    except ValueError:
+                        continue
+                    if 0.5 <= val <= 20.0:
+                        _add_vt("battery_capacity_ah", f"{val:g}")
+                elif axis == "region":
+                    _add_vt("region", m.group(1).upper() if "/" in m.group(1) else m.group(1).lower())
+                else:
+                    _add_vt(axis, m.group(1).lower())
             elif re.search(rf"(?<!\w){re.escape(w)}(?!\w)", t_lat, re.I):
-                variant_tokens.append(f"{axis}={w.lower()}")
+                _add_vt(axis, w.lower())
+    m_pack = _KIT_PACK_RE.search(t_lat)
+    if m_pack:
+        _add_vt("kit", m_pack.group(0).lower().replace(" ", ""))
     codes = MODEL_TOKEN_RE.findall(t_lat)
     if not codes:
         # fallback: strip variant words and take the remainder
@@ -78,7 +131,7 @@ def extract_model(text: str, brand: str | None) -> tuple[str | None, list[str]]:
     keep = []
     for tok in tail[:4]:
         tl = tok.lower().strip(",.")
-        if STORAGE_BARE_RE.match(tl) or any(tl == w for ws in VARIANT_WORDS.values() for w in ws if not (w.startswith(r"\b") or w.startswith("(?<!"))):
+        if STORAGE_BARE_RE.match(tl) or tl in _STOP_MODEL_WORDS:
             break
         if tl in SERIES_WORDS:
             continue

@@ -8,7 +8,8 @@ import json
 import re
 from pathlib import Path
 
-from ..models import Identifiers, Lead, QueryVariant
+from ..fetch import domain_of
+from ..models import Identifiers, Lead, QueryVariant, Tier
 
 
 class FixtureConnector:
@@ -22,6 +23,9 @@ class FixtureConnector:
 
     def local_map(self) -> dict[str, Path]:
         return {l["url"]: self.base / l["file"] for l in self.index["leads"]}
+
+    def domain_tiers(self) -> dict[str, Tier]:
+        return {domain_of(l["url"]): l["tier"] for l in self.index.get("leads", []) if l.get("tier")}
 
     @staticmethod
     def _norm(s: str) -> str:

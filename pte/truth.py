@@ -45,7 +45,7 @@ def local_weight(c: Claim, ledger: Ledger, category: str) -> float:
 
 def group_claims(claims: list[Claim], spec: AttrSpec) -> list[Group]:
     groups: list[Group] = []
-    for c in sorted(claims, key=lambda c: -TIER_PRIOR[c.tier]):
+    for c in sorted(claims, key=lambda c: (-TIER_PRIOR[c.tier], -c.entity_match, -c.extractor_confidence, c.url)):
         for g in groups:
             if equivalent(g.value, c.value, spec):
                 g.claims.append(c)
@@ -63,16 +63,31 @@ def resolve_field(spec: AttrSpec, claims: list[Claim], ledger: Ledger, category:
         s = 0.0
         for cl, cs in g.clusters.items():
             best = max(local_weight(c, ledger, category) * source_w.get(c.domain, 1.0) for c in cs)
-            s += best * (1 + 0.1 * math.log(len(cs)))   # copies add a little, not a lot
+            unique_urls = {c.url for c in cs}
+            s += best * (1 + 0.1 * math.log(len(unique_urls)))   # copies add a little, not a lot
         g.score = s
     groups.sort(key=lambda g: -g.score)
-    total = sum(g.score for g in groups) or 1.0
+    total = sum(g.score for g in groups)
+    if total <= 0:
+        return ResolvedField(status="unknown")
     win = groups[0]
     margin = (win.score - (groups[1].score if len(groups) > 1 else 0.0)) / total
     indep = len(win.clusters)
     tiers_win = {c.tier for c in win.claims}
-    tier_a_against = any(c.tier == "A" for g in groups[1:] for c in g.claims)
-    tier_b_plus_against = sum(1 for g in groups[1:] for cl in g.clusters)
+    win_ctx_by_url: dict[str, set[str]] = defaultdict(set)
+    for c in win.claims:
+        if c.context:
+            win_ctx_by_url[c.url].add(c.context)
+    tier_a_against = any(
+        c.tier == "A"
+        and not (
+            c.url in win_ctx_by_url
+            and c.context
+            and any(wc != c.context for wc in win_ctx_by_url[c.url])
+        )
+        for g in groups[1:]
+        for c in g.claims
+    )
 
     def refs(g: Group) -> list[SourceRef]:
         seen, out = set(), []
@@ -104,13 +119,13 @@ def resolve_field(spec: AttrSpec, claims: list[Claim], ledger: Ledger, category:
         return ResolvedField(status="single_source", confidence=round(min(conf, 0.8), 3),
                              resolution=Resolution(method="weighted_vote", independent_votes=1, margin=1.0), **base)
     # conflict
-    return ResolvedField(status="conflict", value=None, unit=win.unit, raw=raw, sources=[], candidates=cands, confidence=round(conf * 0.6, 3),
+    return ResolvedField(status="conflict", value=None, unit=spec.unit or win.unit, raw=[], sources=[], candidates=cands, confidence=round(conf * 0.6, 3),
                          resolution=Resolution(method="weighted_vote", independent_votes=indep, margin=round(margin, 3)),
                          applies_to=base["applies_to"])
 
 
 def _reject_reason(g: Group, win: Group) -> str:
-    n = sum(len(v) for v in g.clusters.values())
+    n = len({c.url for c in g.claims})
     k = len(g.clusters)
     ctx = {c.context for c in g.claims if c.context}
     parts = [f"outvoted ({k} independent vote{'s' if k != 1 else ''} from {n} page{'s' if n != 1 else ''})"]
@@ -132,13 +147,23 @@ def truth_discovery(claims: list[Claim], specs: dict[str, AttrSpec], ledger: Led
         result = {f: resolve_field(specs[f], cs, ledger, category, source_w) for f, cs in by_field.items() if f in specs}
         agree: dict[str, list[int]] = defaultdict(lambda: [0, 0])
         for f, rf in result.items():
-            if rf.status not in ("verified", "single_source"):
+            if rf.status != "verified":
                 continue
+            seen_domains: dict[str, bool] = {}
             for c in by_field[f]:
                 ok = equivalent(rf.value, c.value, specs[f])
-                agree[c.domain][0 if ok else 1] += 1
+                if c.domain not in seen_domains:
+                    seen_domains[c.domain] = ok
+                elif not ok:
+                    seen_domains[c.domain] = False
+            for d, ok in seen_domains.items():
+                agree[d][0 if ok else 1] += 1
         new_w = {d: (1 + a) / (2 + a + b) * 2 for d, (a, b) in agree.items()}   # smoothed, in (0,2)
-        if all(abs(new_w[d] - source_w[d]) < 1e-3 for d in new_w):
+        all_domains = set(source_w) | set(new_w)
+        converged = all(abs(new_w.get(d, 1.0) - source_w.get(d, 1.0)) < 1e-3 for d in all_domains)
+        source_w = defaultdict(lambda: 1.0, new_w)
+        if converged:
             break
-        source_w.update(new_w)
+    else:
+        result = {f: resolve_field(specs[f], cs, ledger, category, source_w) for f, cs in by_field.items() if f in specs}
     return result

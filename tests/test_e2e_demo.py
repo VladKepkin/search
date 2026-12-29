@@ -16,18 +16,17 @@ FIX = ROOT / "fixtures" / "demo" / "index.json"
 def output(tmp_path_factory):
     if not FIX.exists():
         subprocess.run([sys.executable, str(ROOT / "fixtures/demo/build.py")], check=True)
-    from pte import pipeline as pl
     from pte.connectors import ConnectorRegistry, FixtureConnector
     from pte.fetch import Fetcher
     from pte.pipeline import Pipeline
+    from pte.policy import DomainPolicy
     fx = FixtureConnector(FIX)
-    for l in fx.index["leads"]:
-        pl.TIER_BY_DOMAIN[l["url"].split("/")[2].removeprefix("www.")] = l["tier"]
+    policy = DomainPolicy.default().with_overrides(tiers=fx.domain_tiers())
     fetcher = Fetcher(tmp_path_factory.mktemp("cache"), offline=True, local_map=fx.local_map())
 
     async def go():
         async with fetcher:
-            return await Pipeline(ConnectorRegistry([fx]), fetcher).run("Bosch GSR 12V-35 FC")
+            return await Pipeline(ConnectorRegistry([fx]), fetcher, policy=policy).run("Bosch GSR 12V-35 FC")
     return asyncio.run(go())
 
 

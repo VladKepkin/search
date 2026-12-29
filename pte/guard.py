@@ -18,18 +18,57 @@ def in_range(spec: AttrSpec, value) -> bool:
         return False
 
 
+_LETTER = r"[^\W\d_]"
+
+
+def _in_span_literal(token: str, span: str) -> bool:
+    """Match token inside span without matching inside a larger number or word."""
+    esc = re.escape(token)
+    left = r"(?<![\d.,])" if token[0].isdigit() else (rf"(?<!{_LETTER})" if token[0].isalpha() else "")
+    right = r"(?![\d.,])" if token[-1].isdigit() else (rf"(?!{_LETTER})" if token[-1].isalpha() else "")
+    return bool(re.search(left + esc + right, span))
+
+
+def _num_in_span(num: str, span: str) -> bool:
+    """Match a number token with strict numeric boundaries."""
+    esc = re.escape(num)
+    return bool(re.search(rf"(?<![\d.,]){esc}(?![\d]|[.,]\d)", span))
+
+
+def _unit_in_span(unit: str, span: str) -> bool:
+    """Match a unit token with letter boundaries, handling min-1 and inch quotes."""
+    if unit in ('"', "″"):
+        return bool(re.search(r'["″]', span))
+    if re.fullmatch(r"min[\-−]1", unit):
+        return bool(re.search(rf"(?<!{_LETTER})min[\-−]1(?!\d)", span))
+    esc = re.escape(unit)
+    left = rf"(?<!{_LETTER})" if unit[0].isalpha() else ""
+    right = rf"(?!{_LETTER})" if unit[-1].isalpha() else ""
+    return bool(re.search(left + esc + right, span))
+
+
 def grounded(raw: str, span: str) -> bool:
     """The raw string must literally occur in the evidence span (after unicode normalization and whitespace folding)."""
     r = re.sub(r"\s+", " ", nfkc(raw)).strip().lower()
     s = re.sub(r"\s+", " ", nfkc(span)).strip().lower()
     if not r:
         return False
-    if r in s:
+    if _in_span_literal(r, s):
         return True
-    # split values ("35 / 20 Nm" -> "35 Nm"): every number token and the unit token must occur in the span
-    nums = re.findall(r"\d+(?:[.,]\d+)?", r)
-    units = re.findall(r"[a-zа-яіїє·⁻¹/]+", r)
-    return bool(nums) and all(n in s for n in nums) and all(u in s for u in units)
+    # split values ("35 / 20 Nm" -> "35 Nm"): every number token and unit token must occur in the span
+    r_no_min = re.sub(r"min[\-−]1", " ", r)
+    nums = re.findall(r"\d+(?:[.,]\d+)?", r_no_min)
+    units = re.findall(r"min[\-−]1|n\.m|[^\W\d_]+(?:[·/][^\W\d_]+)*|[\"″]", r)
+    return bool(nums) and all(_num_in_span(n, s) for n in nums) and all(_unit_in_span(u, s) for u in units)
+
+
+def evidence_grounded(evidence: str, page_text: str) -> bool:
+    """Strict contiguous grounding check: evidence quote must appear verbatim inside page_text."""
+    e = re.sub(r"\s+", " ", nfkc(evidence)).strip().lower()
+    t = re.sub(r"\s+", " ", nfkc(page_text)).strip().lower()
+    if not e:
+        return False
+    return _in_span_literal(e, t)
 
 
 def prefilter_claims(claims: list[Claim], specs: dict[str, AttrSpec], trace: list[str]) -> list[Claim]:

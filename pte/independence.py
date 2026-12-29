@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Mapping
 
 from .models import Claim
+from .policy import DEFAULT_OWNERS, DomainPolicy
 
-DOMAIN_OWNERS = {  # affiliates / same operator; extend from config
-    "rozetka.com.ua": "rozetka", "prom.ua": "rozetka", "bigl.ua": "rozetka",
-    "allegro.pl": "allegro", "ceneo.pl": "allegro",
-    "shop-a.example": "groupA", "shop-c.example": "groupA",
-}
+DOMAIN_OWNERS: dict[str, str] = dict(DEFAULT_OWNERS)  # affiliates / same operator; extend via DomainPolicy
 
 
 def _shingles(s: str, k: int = 4) -> set[str]:
@@ -22,8 +20,19 @@ def _jaccard(a: set, b: set) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
 
 
-def assign_clusters(claims: list[Claim], threshold: float = 0.8) -> dict[str, str]:
+def assign_clusters(
+    claims: list[Claim],
+    threshold: float = 0.8,
+    *,
+    policy: DomainPolicy | None = None,
+    owners: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     """Returns url -> cluster id. Spec-block fingerprint = concatenation of that page's (field=raw) claims."""
+    if policy is not None:
+        eff = policy.with_overrides(owners=owners) if owners is not None else policy
+    else:
+        eff = DomainPolicy(tiers={}, owners=dict(owners) if owners is not None else DOMAIN_OWNERS)
+
     by_url: dict[str, list[Claim]] = defaultdict(list)
     for c in claims:
         by_url[c.url].append(c)
@@ -43,7 +52,8 @@ def assign_clusters(claims: list[Claim], threshold: float = 0.8) -> dict[str, st
     for i, a in enumerate(urls):
         for b in urls[i + 1:]:
             da, db = by_url[a][0].domain, by_url[b][0].domain
-            same_owner = DOMAIN_OWNERS.get(da) is not None and DOMAIN_OWNERS.get(da) == DOMAIN_OWNERS.get(db)
+            oa, ob = eff.owner_for(da), eff.owner_for(db)
+            same_owner = oa is not None and oa == ob
             copied = len(fp[a]) >= 6 and _jaccard(fp[a], fp[b]) >= threshold
             if same_owner or copied:
                 union(a, b)

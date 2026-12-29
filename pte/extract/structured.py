@@ -10,8 +10,7 @@ from selectolax.parser import HTMLParser
 from ..gtin import normalize_gtin
 
 
-def _iter_jsonld(html: str):
-    tree = HTMLParser(html)
+def _iter_jsonld(tree: HTMLParser):
     for node in tree.css('script[type="application/ld+json"]'):
         try:
             data = json.loads(node.text())
@@ -44,7 +43,8 @@ def extract_structured(html: str | None) -> dict[str, Any]:
     out: dict[str, Any] = {"identity": {}, "raw_fields": {}, "offers": [], "images": [], "kind": None}
     if not html:
         return out
-    for d in _iter_jsonld(html):
+    tree = HTMLParser(html)
+    for d in _iter_jsonld(tree):
         t = d.get("@type")
         types = t if isinstance(t, list) else [t]
         if "Product" in types:
@@ -84,7 +84,6 @@ def extract_structured(html: str | None) -> dict[str, Any]:
                         continue
                     out["offers"].append({"price": price, "currency": o.get("priceCurrency"), "availability": (o.get("availability") or "").split("/")[-1],
                                           "seller": (o.get("seller") or {}).get("name") if isinstance(o.get("seller"), dict) else o.get("seller")})
-    tree = HTMLParser(html)
     for m in tree.css('meta[property^="og:"], meta[property^="product:"]'):
         p, c = m.attributes.get("property", ""), m.attributes.get("content", "")
         if p == "og:title" and not out["identity"].get("name"):
@@ -94,11 +93,12 @@ def extract_structured(html: str | None) -> dict[str, Any]:
     return out
 
 
-def page_kind(html: str | None, text: str) -> str:
+def page_kind(html: str | None, text: str, *, structured: dict[str, Any] | None = None) -> str:
     """'product' | 'listing' | 'document' | 'other' — used for page specificity weighting."""
     if html is None:
         return "document"
-    if extract_structured(html)["kind"] == "Product":
+    st = structured if structured is not None else extract_structured(html)
+    if st.get("kind") == "Product":
         return "product"
     if len(re.findall(r"(?i)add to (cart|basket)|купити|в кошик|in den warenkorb", text)) > 3:
         return "listing"

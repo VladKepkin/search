@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 Tier = Literal["A", "B", "C", "D", "E"]
 Status = Literal["verified", "single_source", "conflict", "inferred", "unknown"]
+AxisVerdict = Literal["exact", "absent", "multi", "conflict_head", "conflict_body"]
 
 TIER_PRIOR: dict[str, float] = {"A": 1.0, "B": 0.75, "C": 0.45, "D": 0.25, "E": 0.15}
 
@@ -70,6 +71,7 @@ class Page(BaseModel):
 class EntityMatch(BaseModel):
     score: float
     variant_ok: bool = True
+    axes_verdict: dict[str, AxisVerdict] = Field(default_factory=dict)
     reason: str = ""
     identifiers_found: Identifiers = Field(default_factory=Identifiers)
 

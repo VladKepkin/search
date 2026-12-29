@@ -19,7 +19,7 @@ UNIT_TABLE: dict[str, tuple[str, float]] = {
     # electrical
     "v": ("V", 1), "в": ("V", 1), "volt": ("V", 1), "volts": ("V", 1),
     "nm": ("Nm", 1), "н·м": ("Nm", 1), "нм": ("Nm", 1), "n·m": ("Nm", 1), "n.m": ("Nm", 1),
-    "rpm": ("rpm", 1), "об/хв": ("rpm", 1), "об/мин": ("rpm", 1), "min-1": ("rpm", 1), "min⁻¹": ("rpm", 1), "/min": ("rpm", 1), "u/min": ("rpm", 1),
+    "rpm": ("rpm", 1), "об/хв": ("rpm", 1), "об/мин": ("rpm", 1), "min-1": ("rpm", 1), "min−1": ("rpm", 1), "min⁻¹": ("rpm", 1), "/min": ("rpm", 1), "u/min": ("rpm", 1),
     "ah": ("Ah", 1), "а·г": ("Ah", 1), "mah": ("mAh", 1), "ма·г": ("mAh", 1), "мач": ("mAh", 1),
     "w": ("W", 1), "вт": ("W", 1), "kw": ("W", 1000),
     "gb": ("GB", 1), "гб": ("GB", 1), "tb": ("GB", 1024), "тб": ("GB", 1024), "mb": ("GB", 1 / 1024),
@@ -31,7 +31,9 @@ UNIT_TABLE: dict[str, tuple[str, float]] = {
 # convert between canonical units when the target differs (e.g. in -> mm)
 CROSS: dict[tuple[str, str], float] = {("in", "mm"): 25.4, ("mm", "in"): 1 / 25.4, ("mAh", "Ah"): 0.001, ("Ah", "mAh"): 1000}
 
-NUM_RE = re.compile(r"(?<![\w.,])([-+]?\d+(?:[ ,. ]\d{3})*(?:[.,]\d+)?)(?!\d)\s*([A-Za-zА-Яа-яЁёіІїЇєЄ·⁻¹/\"″]{0,8})")
+NUM_RE = re.compile(r"(?<![\w.,])([-+]?\d+(?:[ ,.\u00a0]\d{3})*(?:[.,]\d+)?)(?!\d)\s*(min[\-−]1|n\.m|[A-Za-zА-Яа-яЁёіІїЇєЄ·⁻¹/\"″]{0,8})")
+RANGE_SEP_RE = re.compile(r"(?<=\d)\s*[-–—−]\s*(?=\d)")
+MAX_PICK_FIELDS = frozenset({"no_load_speed_rpm"})
 
 
 def nfkc(s: str) -> str:
@@ -39,7 +41,7 @@ def nfkc(s: str) -> str:
 
 
 def parse_number(tok: str) -> float | None:
-    t = tok.strip().replace(" ", "").replace(" ", "")
+    t = tok.strip().replace("\u00a0", "").replace(" ", "")
     # decide decimal separator
     if "," in t and "." in t:
         if t.rfind(",") > t.rfind("."):
@@ -48,7 +50,8 @@ def parse_number(tok: str) -> float | None:
             t = t.replace(",", "")
     elif "," in t:
         parts = t.split(",")
-        if len(parts) == 2 and len(parts[1]) == 3 and len(parts[0]) <= 3:  # 1,750 thousands
+        int_part = parts[0].lstrip("+-")
+        if len(parts) == 2 and len(parts[1]) == 3 and len(int_part) <= 3 and int_part != "0":  # 1,750 thousands (not 0,590)
             t = t.replace(",", "")
         else:
             t = t.replace(",", ".")
@@ -59,9 +62,16 @@ def parse_number(tok: str) -> float | None:
 
 
 def parse_quantity(raw: str, spec: AttrSpec) -> tuple[float, str] | None:
-    """Return (value, canonical_unit) for the first number+unit in raw, converted to spec.unit."""
-    text = nfkc(raw).lower()
-    best = None
+    """Return (value, canonical_unit) for the first number+unit in raw, converted to spec.unit.
+
+    For fields in MAX_PICK_FIELDS (e.g. multi-gear no_load_speed_rpm ranges like '0 - 460 / 0 - 1,750 rpm'),
+    returns the maximum value across the range.
+    """
+    text = RANGE_SEP_RE.sub(" – ", nfkc(raw).lower())
+    pick_max = spec.key in MAX_PICK_FIELDS
+    best: tuple[float, str] | None = None
+    unit_vals: list[tuple[float, str, float]] = []
+    bare_vals: list[float] = []
     for m in NUM_RE.finditer(text):
         num = parse_number(m.group(1))
         unit = m.group(2).strip().rstrip(".")
@@ -69,15 +79,33 @@ def parse_quantity(raw: str, spec: AttrSpec) -> tuple[float, str] | None:
             continue
         if unit in UNIT_TABLE:
             canon, factor = UNIT_TABLE[unit]
+            eff_factor = factor
             val = num * factor
             if spec.unit and canon != spec.unit:
                 if (canon, spec.unit) in CROSS:
-                    val, canon = val * CROSS[(canon, spec.unit)], spec.unit
+                    cross = CROSS[(canon, spec.unit)]
+                    val, canon, eff_factor = val * cross, spec.unit, factor * cross
                 else:
                     continue  # unit family mismatch: skip
+            if pick_max:
+                unit_vals.append((val, canon, eff_factor))
+                continue
             return (round(val, 4), canon)
-        if not unit and best is None:
-            best = (num, spec.unit or "")
+        if not unit or unit == "/":
+            if pick_max:
+                bare_vals.append(num)
+            elif best is None:
+                best = (num, spec.unit or "")
+    if pick_max:
+        if unit_vals:
+            max_u_val, canon, eff_factor = max(unit_vals, key=lambda x: x[0])
+            max_val = max_u_val
+            if bare_vals:
+                max_val = max(max_val, max(bare_vals) * eff_factor)
+            return (round(max_val, 4), canon)
+        if bare_vals:
+            return (round(max(bare_vals), 4), spec.unit or "")
+        return None
     # bare number: accept only if the field has a unit and text mentions nothing conflicting
     return best
 

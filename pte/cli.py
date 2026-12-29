@@ -8,23 +8,23 @@ import os
 import sys
 from pathlib import Path
 
-from . import pipeline as pl
 from .connectors import BraveConnector, ConnectorRegistry, DuckDuckGoConnector, FixtureConnector, SerperConnector, WikidataConnector
+from .extract.llm import LLMExtractor
 from .fetch import Fetcher
 from .pipeline import Budget, Pipeline
+from .policy import DomainPolicy
 from .serialize import to_document
 
 
-def build(args) -> tuple[ConnectorRegistry, Fetcher]:
+def build(args) -> tuple[ConnectorRegistry, Fetcher, DomainPolicy]:
     connectors, local = [], {}
+    policy = DomainPolicy.from_file(args.policy) if args.policy else DomainPolicy.default()
+    fx_tiers = {}
     if args.fixtures:
         fx = FixtureConnector(Path(args.fixtures))
         connectors.append(fx)
         local = fx.local_map()
-        for l in fx.index["leads"]:
-            if l.get("tier"):
-                from urllib.parse import urlsplit
-                pl.TIER_BY_DOMAIN[urlsplit(l["url"]).netloc.lower().removeprefix("www.")] = l["tier"]
+        fx_tiers = fx.domain_tiers()
     if not args.offline:
         connectors.append(DuckDuckGoConnector())
         connectors.append(WikidataConnector())
@@ -32,34 +32,53 @@ def build(args) -> tuple[ConnectorRegistry, Fetcher]:
             c = C()
             if c.available():
                 connectors.append(c)
-    for d in (args.tier_a or []):
-        pl.TIER_BY_DOMAIN[d] = "A"
-    for d in (args.tier_b or []):
-        pl.TIER_BY_DOMAIN[d] = "B"
+    policy = policy.with_overrides(
+        tiers=fx_tiers,
+        tier_a=args.tier_a or (),
+        tier_b=args.tier_b or (),
+    )
     reg = ConnectorRegistry(connectors)
     fetcher = Fetcher(Path(args.cache), offline=args.offline, local_map=local)
-    return reg, fetcher
+    return reg, fetcher, policy
 
 
 def main(argv=None):
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "mcp":
+        from .mcp_server import main as mcp_main
+        return mcp_main(raw_argv[1:])
     ap = argparse.ArgumentParser(prog="pte")
     ap.add_argument("name")
     ap.add_argument("--mode", default="standard", choices=["fast", "standard", "deep"])
     ap.add_argument("--offline", action="store_true", help="no network; fixtures + cache only")
     ap.add_argument("--fixtures", help="path to fixture index.json")
     ap.add_argument("--cache", default=os.getenv("PTE_CACHE", ".pte_cache"))
+    ap.add_argument("--policy", default=os.getenv("PTE_DOMAIN_POLICY"), help="path to domain policy JSON/TOML/YAML")
     ap.add_argument("--tier-a", nargs="*", help="domains treated as manufacturer/tier A")
     ap.add_argument("--tier-b", nargs="*")
     ap.add_argument("--category")
     ap.add_argument("--json", help="write full output JSON here")
     ap.add_argument("--trace", action="store_true")
-    args = ap.parse_args(argv)
-    budget = {"fast": Budget(max_rounds=1, max_pages=20, max_seconds=8), "standard": Budget(), "deep": Budget(max_rounds=8, max_pages=200, max_seconds=300)}[args.mode]
-    reg, fetcher = build(args)
+    ap.add_argument("--llm-provider", help="LLM backend provider (e.g. anthropic, openai, gemini, ollama, agy-acp, claude-cli, auto-sub, none)")
+    ap.add_argument("--llm-model", help="LLM model override")
+    ap.add_argument("--llm-timeout", type=float, help="LLM request timeout in seconds")
+    ap.add_argument("--no-llm", action="store_true", help="disable LLM extraction")
+    args = ap.parse_args(raw_argv)
+    budget = {
+        "fast": Budget(max_rounds=1, max_pages=20, max_seconds=8, max_llm_calls=2),
+        "standard": Budget(max_llm_calls=8),
+        "deep": Budget(max_rounds=8, max_pages=200, max_seconds=300, max_llm_calls=25),
+    }[args.mode]
+    reg, fetcher, policy = build(args)
+    llm = LLMExtractor(
+        provider="none" if args.no_llm else args.llm_provider,
+        model=args.llm_model,
+        timeout=args.llm_timeout,
+    )
 
     async def go():
-        async with fetcher:
-            p = Pipeline(reg, fetcher, budget=budget)
+        async with fetcher, llm:
+            p = Pipeline(reg, fetcher, llm=llm, budget=budget, policy=policy)
             return await p.run(args.name, hints={"category": args.category} if args.category else None, mode=args.mode)
 
     out = asyncio.run(go())
@@ -88,7 +107,8 @@ def print_summary(out):
             print(f"  {u.field}: {u.status}: {u.reason}")
     if out.warnings:
         print("warnings:", out.warnings)
-    print(f"meta: rounds={out.meta.rounds} pages={out.meta.pages_fetched} domains={out.meta.sources_consulted} {out.meta.duration_ms}ms")
+    cost = f" cost=${out.meta.cost_usd:.4f}" if out.meta.cost_usd > 0 else ""
+    print(f"meta: rounds={out.meta.rounds} pages={out.meta.pages_fetched} domains={out.meta.sources_consulted} {out.meta.duration_ms}ms{cost}")
 
 
 if __name__ == "__main__":

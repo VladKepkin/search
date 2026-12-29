@@ -14,12 +14,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pte import pipeline as pl  # noqa: E402
 from pte.connectors import BraveConnector, ConnectorRegistry, DuckDuckGoConnector, FixtureConnector, SerperConnector, WikidataConnector  # noqa: E402
 from pte.fetch import Fetcher  # noqa: E402
 from pte.guard import grounded  # noqa: E402
 from pte.normalize import canonical_string  # noqa: E402
 from pte.pipeline import Pipeline  # noqa: E402
+from pte.policy import DomainPolicy  # noqa: E402
 from pte.serialize import to_document  # noqa: E402
 
 
@@ -93,21 +93,21 @@ def score_baseline(doc: dict, item: dict) -> dict:
 
 
 async def run_item(item: dict, live: bool, cache: Path) -> dict:
-    connectors, local = [], {}
+    connectors, local, fx_tiers = [], {}, {}
     if item.get("fixtures"):
         fx = FixtureConnector(ROOT / item["fixtures"])
         connectors.append(fx)
         local = fx.local_map()
-        for l in fx.index["leads"]:
-            if l.get("tier"):
-                pl.TIER_BY_DOMAIN[l["url"].split("/")[2].removeprefix("www.")] = l["tier"]
+        fx_tiers = fx.domain_tiers()
     if live:
         connectors += [DuckDuckGoConnector(), WikidataConnector()] + [c for c in (BraveConnector(), SerperConnector()) if c.available()]
-    for d, t in item.get("tiers", {}).items():
-        pl.TIER_BY_DOMAIN[d] = t
+    policy = DomainPolicy.default().with_overrides(
+        tiers={**fx_tiers, **item.get("tiers", {})},
+        owners=item.get("owners"),
+    )
     fetcher = Fetcher(cache, offline=not live, local_map=local)
     async with fetcher:
-        out = await Pipeline(ConnectorRegistry(connectors), fetcher).run(item["name"], hints=item.get("hints"))
+        out = await Pipeline(ConnectorRegistry(connectors), fetcher, policy=policy).run(item["name"], hints=item.get("hints"))
     return to_document(out)
 
 
