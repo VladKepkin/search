@@ -63,6 +63,7 @@ class Page(BaseModel):
     mime: str
     text: str            # main readable text (or PDF text)
     html: str | None = None
+    raw_json: str | None = None
     fetched_at: str
     snapshot: str        # sha256:...
     from_cache: bool = False

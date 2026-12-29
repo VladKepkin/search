@@ -95,6 +95,8 @@ def extract_structured(html: str | None) -> dict[str, Any]:
 
 def page_kind(html: str | None, text: str, *, structured: dict[str, Any] | None = None) -> str:
     """'product' | 'listing' | 'document' | 'other' — used for page specificity weighting."""
+    if structured is not None and structured.get("kind") == "Product":
+        return "product"
     if html is None:
         return "document"
     st = structured if structured is not None else extract_structured(html)
@@ -103,3 +105,80 @@ def page_kind(html: str | None, text: str, *, structured: dict[str, Any] | None 
     if len(re.findall(r"(?i)add to (cart|basket)|купити|в кошик|in den warenkorb", text)) > 3:
         return "listing"
     return "other"
+
+
+def generic_json_to_text(data: Any, *, max_depth: int = 5, max_lines: int = 400) -> str:
+    """Flatten arbitrary JSON into 'key: value' lines for fallback extraction."""
+    lines: list[str] = []
+
+    def _walk(node: Any, prefix: str, depth: int) -> None:
+        if len(lines) >= max_lines or depth > max_depth:
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if len(lines) >= max_lines:
+                    return
+                key = f"{prefix}.{k}" if prefix else str(k)
+                if isinstance(v, (dict, list)):
+                    _walk(v, key, depth + 1)
+                elif v is not None and str(v).strip():
+                    lines.append(f"{key}: {str(v).strip()}")
+        elif isinstance(node, list):
+            for i, item in enumerate(node):
+                if len(lines) >= max_lines:
+                    return
+                if isinstance(item, (dict, list)):
+                    _walk(item, f"{prefix}[{i}]" if prefix else f"[{i}]", depth + 1)
+                elif item is not None and str(item).strip():
+                    key = prefix or f"[{i}]"
+                    lines.append(f"{key}: {str(item).strip()}")
+        elif node is not None and str(node).strip():
+            lines.append(f"{prefix}: {str(node).strip()}" if prefix else str(node).strip())
+
+    _walk(data, "", 0)
+    return "\n".join(lines[:max_lines])
+
+
+def render_json_page(data: Any) -> str:
+    """Render recognized structured JSON payloads to grounded text, or flatten generic JSON."""
+    from .barcode import extract_barcode_dict, is_barcode_response
+    from .icecat import extract_icecat_dict, is_icecat_response
+    from .wikidata import extract_wikidata_dict, is_wikidata_entity
+
+    if is_wikidata_entity(data):
+        return extract_wikidata_dict(data).get("rendered_text", "")
+    if is_icecat_response(data):
+        return extract_icecat_dict(data).get("rendered_text", "")
+    if is_barcode_response(data):
+        return extract_barcode_dict(data).get("rendered_text", "")
+    return generic_json_to_text(data)
+
+
+def extract_structured_json(raw_json: str | None) -> dict[str, Any]:
+    """Parse raw JSON and route to wikidata -> icecat -> barcode -> generic fallback."""
+    from .barcode import extract_barcode_dict, is_barcode_response
+    from .icecat import extract_icecat_dict, is_icecat_response
+    from .wikidata import extract_wikidata_dict, is_wikidata_entity
+
+    empty: dict[str, Any] = {"identity": {}, "raw_fields": {}, "offers": [], "images": [], "kind": None}
+    if not raw_json:
+        return empty
+    try:
+        data = json.loads(raw_json.lstrip("\ufeff"))
+    except (json.JSONDecodeError, TypeError):
+        return empty
+    if is_wikidata_entity(data):
+        return extract_wikidata_dict(data)
+    if is_icecat_response(data):
+        return extract_icecat_dict(data)
+    if is_barcode_response(data):
+        return extract_barcode_dict(data)
+    return {
+        "identity": {},
+        "raw_fields": {},
+        "offers": [],
+        "images": [],
+        "kind": None,
+        "extractor": "generic_json",
+        "rendered_text": generic_json_to_text(data),
+    }

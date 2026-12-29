@@ -75,16 +75,84 @@ VARIANT_AXES: dict[str, list[str]] = {
 }
 
 BRAND_LEXICON = {
-    "bosch": {"aliases": ["bosch", "bosch professional"], "langs": ["en", "de", "uk"]},
-    "makita": {"aliases": ["makita"], "langs": ["en", "ja", "uk"]},
-    "dewalt": {"aliases": ["dewalt", "de walt"], "langs": ["en", "uk"]},
-    "apple": {"aliases": ["apple", "iphone"], "langs": ["en"]},
-    "samsung": {"aliases": ["samsung", "galaxy"], "langs": ["en", "ko"]},
-    "xiaomi": {"aliases": ["xiaomi", "redmi", "poco"], "langs": ["en", "zh"]},
-    "fluke": {"aliases": ["fluke"], "langs": ["en"]},
-    "siemens": {"aliases": ["siemens"], "langs": ["en", "de"]},
-    "skf": {"aliases": ["skf"], "langs": ["en", "de"]},
+    "bosch": {
+        "aliases": ["bosch", "bosch professional"],
+        "langs": ["en", "de", "uk"],
+        "domains": ["bosch-professional.com", "bosch-diy.com", "bosch-home.com"],
+    },
+    "makita": {
+        "aliases": ["makita"],
+        "langs": ["en", "ja", "uk"],
+        "domains": ["makitatools.com", "makita.biz", "makita.de", "makita.ua"],
+    },
+    "dewalt": {
+        "aliases": ["dewalt", "de walt"],
+        "langs": ["en", "uk"],
+        "domains": ["dewalt.com", "dewalt.co.uk", "dewalt.eu"],
+    },
+    "milwaukee": {
+        "aliases": ["milwaukee"],
+        "langs": ["en", "de"],
+        "domains": ["milwaukeetool.com", "milwaukeetool.eu"],
+    },
+    "apple": {
+        "aliases": ["apple", "iphone"],
+        "langs": ["en"],
+        "domains": ["apple.com", "support.apple.com"],
+    },
+    "samsung": {
+        "aliases": ["samsung", "galaxy"],
+        "langs": ["en", "ko"],
+        "domains": ["samsung.com"],
+    },
+    "xiaomi": {
+        "aliases": ["xiaomi", "redmi", "poco"],
+        "langs": ["en", "zh"],
+        "domains": ["mi.com"],
+    },
+    "fluke": {
+        "aliases": ["fluke"],
+        "langs": ["en"],
+        "domains": ["fluke.com"],
+    },
+    "siemens": {
+        "aliases": ["siemens"],
+        "langs": ["en", "de"],
+        "domains": ["siemens.com", "mall.industry.siemens.com"],
+    },
+    "skf": {
+        "aliases": ["skf"],
+        "langs": ["en", "de"],
+        "domains": ["skf.com"],
+    },
+    "lenovo": {
+        "aliases": ["lenovo", "thinkpad"],
+        "langs": ["en"],
+        "domains": ["psref.lenovo.com", "lenovo.com"],
+    },
+    "creality": {
+        "aliases": ["creality", "ender"],
+        "langs": ["en", "zh"],
+        "domains": ["creality.com"],
+    },
+    "bambu": {
+        "aliases": ["bambu lab", "bambulab", "bambu"],
+        "langs": ["en", "zh"],
+        "domains": ["bambulab.com"],
+    },
 }
+
+
+def brand_domains(brand: str | None) -> list[str]:
+    if not brand:
+        return []
+    key = brand.strip().lower()
+    if key in BRAND_LEXICON:
+        return list(BRAND_LEXICON[key].get("domains", []))
+    for info in BRAND_LEXICON.values():
+        if key in [a.lower() for a in info.get("aliases", [])]:
+            return list(info.get("domains", []))
+    return []
 
 
 def specs_for(category: str) -> list[AttrSpec]:

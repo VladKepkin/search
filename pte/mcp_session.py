@@ -31,6 +31,9 @@ class FetcherConfig:
     timeout: float = 15.0
     total_concurrency: int = 16
     cache_ttl: float | None = DEFAULT_CACHE_TTL
+    http_backend: str = "httpx"
+    js_fallback: bool = False
+    pdf_engine: str = "pdfplumber"
 
     def create(self) -> Fetcher:
         return Fetcher(
@@ -41,6 +44,9 @@ class FetcherConfig:
             timeout=self.timeout,
             total_concurrency=self.total_concurrency,
             cache_ttl=self.cache_ttl,
+            http_backend=self.http_backend,  # type: ignore[arg-type]
+            js_fallback=self.js_fallback,
+            pdf_engine=self.pdf_engine,  # type: ignore[arg-type]
         )
 
 

@@ -14,12 +14,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pte.connectors import BraveConnector, ConnectorRegistry, DuckDuckGoConnector, FixtureConnector, SerperConnector, WikidataConnector  # noqa: E402
+from pte.connectors import ConnectorRegistry, FixtureConnector, build_live_connectors  # noqa: E402
 from pte.fetch import Fetcher  # noqa: E402
 from pte.guard import grounded  # noqa: E402
 from pte.normalize import canonical_string  # noqa: E402
 from pte.pipeline import Pipeline  # noqa: E402
 from pte.policy import DomainPolicy  # noqa: E402
+from pte.query import detect_brand  # noqa: E402
 from pte.serialize import to_document  # noqa: E402
 
 
@@ -93,21 +94,30 @@ def score_baseline(doc: dict, item: dict) -> dict:
 
 
 async def run_item(item: dict, live: bool, cache: Path) -> dict:
-    connectors, local, fx_tiers = [], {}, {}
+    connectors, fallbacks, local, fx_tiers = [], [], {}, {}
     if item.get("fixtures"):
         fx = FixtureConnector(ROOT / item["fixtures"])
         connectors.append(fx)
         local = fx.local_map()
         fx_tiers = fx.domain_tiers()
     if live:
-        connectors += [DuckDuckGoConnector(), WikidataConnector()] + [c for c in (BraveConnector(), SerperConnector()) if c.available()]
+        tier_a = [d for d, t in {**fx_tiers, **item.get("tiers", {})}.items() if t == "A"]
+        primary, fallbacks = build_live_connectors(
+            brand=detect_brand(item["name"]),
+            tier_a=tier_a,
+        )
+        connectors.extend(primary)
     policy = DomainPolicy.default().with_overrides(
         tiers={**fx_tiers, **item.get("tiers", {})},
         owners=item.get("owners"),
     )
     fetcher = Fetcher(cache, offline=not live, local_map=local)
     async with fetcher:
-        out = await Pipeline(ConnectorRegistry(connectors), fetcher, policy=policy).run(item["name"], hints=item.get("hints"))
+        out = await Pipeline(
+            ConnectorRegistry(connectors, fallback_connectors=fallbacks),
+            fetcher,
+            policy=policy,
+        ).run(item["name"], hints=item.get("hints"))
     return to_document(out)
 
 

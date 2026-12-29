@@ -5,7 +5,7 @@ import re
 
 from .gtin import find_gtins
 from .models import Identifiers, QueryHypothesis, QueryVariant
-from .ontology import BRAND_LEXICON, CATEGORIES, specs_for
+from .ontology import BRAND_LEXICON, CATEGORIES, brand_domains, specs_for
 
 ASIN_RE = re.compile(r"\b(B0[A-Z0-9]{8})\b")
 MODEL_TOKEN_RE = re.compile(r"[A-Za-z]{1,6}[- ]?\d{1,5}[A-Za-z0-9\-/.]*|\d+[A-Za-z][A-Za-z0-9\-/.]{2,}")
@@ -140,7 +140,15 @@ def extract_model(text: str, brand: str | None) -> tuple[str | None, list[str]]:
     return model, variant_tokens
 
 
-def generate_variants(brand: str | None, model: str | None, model_norm: str | None, category: str, langs: list[str], raw: str) -> list[QueryVariant]:
+def generate_variants(
+    brand: str | None,
+    model: str | None,
+    model_norm: str | None,
+    category: str,
+    langs: list[str],
+    raw: str,
+    domains: list[str] | None = None,
+) -> list[QueryVariant]:
     out: list[QueryVariant] = []
     seen = set()
 
@@ -150,10 +158,14 @@ def generate_variants(brand: str | None, model: str | None, model_norm: str | No
             seen.add(key)
             out.append(QueryVariant(text=text, purpose=purpose, lang=lang, target_field=target))
 
+    if domains is None:
+        domains = brand_domains(brand)
     b = brand or ""
     if model:
         add(f'{b} "{model}"'.strip())
         add(f"{b} {model}".strip())
+        if domains:
+            add(f'site:{domains[0]} "{model}"', purpose="anchor", lang="en")
         add(f'"{model}" specifications')
         add(f'"{model}" datasheet pdf')
         add(f"{b} {model} technical data".strip())
@@ -163,6 +175,8 @@ def generate_variants(brand: str | None, model: str | None, model_norm: str | No
             add(f"{b} {model} technische Daten".strip(), lang="de")
         if "uk" in langs:
             add(f"{b} {model} характеристики".strip(), lang="uk")
+        for d in domains[1:3]:
+            add(f'site:{d} "{model}"', purpose="harvest", lang="en")
     add(raw)
     return out
 

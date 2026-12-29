@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from .models import Tier
+from .ontology import BRAND_LEXICON, brand_domains
 
 if TYPE_CHECKING:
     from .models import Page
@@ -27,7 +29,10 @@ COMPOUND_PUBLIC_SUFFIXES: set[str] = {
     "com.cn",
 }
 
+_COMMUNITY_HOST_RE = re.compile(r"^(?:forums?|community|discussions|club)\.|(?:^|\.)community\.")
+
 DEFAULT_TIERS: dict[str, Tier] = {
+    **{d: "A" for _brand in BRAND_LEXICON for d in brand_domains(_brand)},
     "icecat.biz": "B",
     "openicecat.org": "B",
     "wikidata.org": "B",
@@ -37,6 +42,9 @@ DEFAULT_TIERS: dict[str, Tier] = {
     "digikey.com": "B",
     "mouser.com": "B",
     "tme.eu": "B",
+    "openproductsfacts.org": "B",
+    "openfoodfacts.org": "B",
+    "c.mi.com": "D",
     "reddit.com": "D",
     "manualslib.com": "D",
     "ifixit.com": "D",
@@ -202,9 +210,17 @@ class DomainPolicy:
         )
 
     def lookup_tier(self, domain: str) -> Tier | None:
-        for cand in _domain_chain(domain):
+        norm_domain = normalize_domain(domain)
+        if not norm_domain:
+            return None
+        if norm_domain in self.tiers:
+            return self.tiers[norm_domain]
+        for cand in _domain_chain(norm_domain):
             if cand in self.tiers:
-                return self.tiers[cand]
+                tier = self.tiers[cand]
+                if tier == "A" and _COMMUNITY_HOST_RE.search(norm_domain):
+                    return "D"
+                return tier
         return None
 
     def tier_for(self, page_or_domain: Page | str, lead_hint: Tier | None = None) -> Tier:

@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol
 
-from .connectors import BraveConnector, ConnectorRegistry, DuckDuckGoConnector, FixtureConnector, SerperConnector, WikidataConnector
+from .connectors import ConnectorRegistry, FixtureConnector, build_live_connectors
 from .extract.llm import LLMExtractor
 from .fetch import Fetcher, normalize_url
 from .guard import prefilter_claims
@@ -31,7 +31,7 @@ from .models import QueryVariant
 from .ontology import CATEGORIES, category_path, specs_for
 from .pipeline import Budget, Pipeline
 from .policy import DomainPolicy
-from .query import hole_queries
+from .query import detect_brand, hole_queries
 from .truth import Ledger
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -425,6 +425,7 @@ class MCPServer:
         policy = DomainPolicy.from_file(policy_path) if policy_path else DomainPolicy.default()
 
         connectors: list[Any] = []
+        fallbacks: list[Any] = []
         local_map: dict[str, Path] = {}
         fx_tiers: dict[str, str] = {}
         if fixtures_path:
@@ -432,19 +433,30 @@ class MCPServer:
             connectors.append(fx)
             local_map = fx.local_map()
             fx_tiers = fx.domain_tiers()
-        if not offline:
-            connectors.append(DuckDuckGoConnector())
-            connectors.append(WikidataConnector())
-            for cls in (BraveConnector, SerperConnector):
-                c = cls()
-                if c.available():
-                    connectors.append(c)
 
         tier_a = list(cfg.get("tier_a") or ()) + list(args.get("tier_a") or ())
         tier_b = list(cfg.get("tier_b") or ()) + list(args.get("tier_b") or ())
+        if not offline:
+            mode = str(args.get("mode") or "standard")
+            name = str(args.get("name") or "")
+            primary, fallbacks = build_live_connectors(
+                mode=mode,
+                brand=detect_brand(name) if name else None,
+                tier_a=tier_a,
+                searxng_url=cfg.get("searxng_url") or os.getenv("SEARXNG_URL"),
+            )
+            connectors.extend(primary)
+
         policy = policy.with_overrides(tiers=fx_tiers, tier_a=tier_a, tier_b=tier_b)
-        registry = ConnectorRegistry(connectors)
-        fetcher_config = FetcherConfig(cache_dir=cache_dir, offline=offline, local_map=local_map)
+        registry = ConnectorRegistry(connectors, fallback_connectors=fallbacks)
+        fetcher_config = FetcherConfig(
+            cache_dir=cache_dir,
+            offline=offline,
+            local_map=local_map,
+            http_backend=str(cfg.get("http_backend", "httpx")),
+            js_fallback=bool(cfg.get("js_fallback", False)),
+            pdf_engine=str(cfg.get("pdf_engine", "pdfplumber")),
+        )
         return registry, fetcher_config, policy
 
     async def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -874,6 +886,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--tier-b", nargs="*")
     ap.add_argument("--max-sessions", type=int, default=32)
     ap.add_argument("--session-ttl", type=float, default=1800.0)
+    ap.add_argument("--searxng-url", default=os.getenv("SEARXNG_URL"))
+    ap.add_argument("--http-backend", choices=["httpx", "curl_cffi", "auto"], default="httpx")
+    ap.add_argument("--js-fallback", action="store_true")
+    ap.add_argument("--pdf-engine", choices=["pdfplumber", "docling", "auto"], default="pdfplumber")
     return ap.parse_args(argv)
 
 
@@ -890,6 +906,10 @@ def main(argv: list[str] | None = None) -> int:
         "tier_b": args.tier_b or [],
         "max_sessions": args.max_sessions,
         "session_ttl": args.session_ttl,
+        "searxng_url": args.searxng_url,
+        "http_backend": args.http_backend,
+        "js_fallback": args.js_fallback,
+        "pdf_engine": args.pdf_engine,
     }
     transport = StdioTransport(sys.stdin.buffer, raw_out)
     server = MCPServer(transport, default_config=default_config)

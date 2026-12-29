@@ -147,6 +147,9 @@ def extract_kv(text: str) -> list[tuple[str, str, str]]:
     triples: list[tuple[str, str, str]] = []
     seen = set()
     for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("|") and stripped.endswith("|"):
+            continue
         m = KV_LINE.match(line)
         if m:
             k, v = m.group(1).strip(), m.group(2).strip()

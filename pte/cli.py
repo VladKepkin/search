@@ -8,16 +8,17 @@ import os
 import sys
 from pathlib import Path
 
-from .connectors import BraveConnector, ConnectorRegistry, DuckDuckGoConnector, FixtureConnector, SerperConnector, WikidataConnector
+from .connectors import ConnectorRegistry, FixtureConnector, build_live_connectors
 from .extract.llm import LLMExtractor
 from .fetch import Fetcher
 from .pipeline import Budget, Pipeline
 from .policy import DomainPolicy
+from .query import detect_brand
 from .serialize import to_document
 
 
 def build(args) -> tuple[ConnectorRegistry, Fetcher, DomainPolicy]:
-    connectors, local = [], {}
+    connectors, fallbacks, local = [], [], {}
     policy = DomainPolicy.from_file(args.policy) if args.policy else DomainPolicy.default()
     fx_tiers = {}
     if args.fixtures:
@@ -26,19 +27,27 @@ def build(args) -> tuple[ConnectorRegistry, Fetcher, DomainPolicy]:
         local = fx.local_map()
         fx_tiers = fx.domain_tiers()
     if not args.offline:
-        connectors.append(DuckDuckGoConnector())
-        connectors.append(WikidataConnector())
-        for C in (BraveConnector, SerperConnector):
-            c = C()
-            if c.available():
-                connectors.append(c)
+        primary, fallbacks = build_live_connectors(
+            mode=args.mode,
+            brand=detect_brand(args.name),
+            tier_a=args.tier_a or (),
+            searxng_url=args.searxng_url,
+        )
+        connectors.extend(primary)
     policy = policy.with_overrides(
         tiers=fx_tiers,
         tier_a=args.tier_a or (),
         tier_b=args.tier_b or (),
     )
-    reg = ConnectorRegistry(connectors)
-    fetcher = Fetcher(Path(args.cache), offline=args.offline, local_map=local)
+    reg = ConnectorRegistry(connectors, fallback_connectors=fallbacks)
+    fetcher = Fetcher(
+        Path(args.cache),
+        offline=args.offline,
+        local_map=local,
+        http_backend=args.http_backend,
+        js_fallback=args.js_fallback,
+        pdf_engine=args.pdf_engine,
+    )
     return reg, fetcher, policy
 
 
@@ -63,6 +72,10 @@ def main(argv=None):
     ap.add_argument("--llm-model", help="LLM model override")
     ap.add_argument("--llm-timeout", type=float, help="LLM request timeout in seconds")
     ap.add_argument("--no-llm", action="store_true", help="disable LLM extraction")
+    ap.add_argument("--searxng-url", default=os.getenv("SEARXNG_URL"), help="SearXNG instance base URL")
+    ap.add_argument("--http-backend", choices=["httpx", "curl_cffi", "auto"], default="httpx", help="HTTP client backend")
+    ap.add_argument("--js-fallback", action="store_true", help="enable Playwright JS rendering fallback for SPA pages")
+    ap.add_argument("--pdf-engine", choices=["pdfplumber", "docling", "auto"], default="pdfplumber", help="PDF extraction engine")
     args = ap.parse_args(raw_argv)
     budget = {
         "fast": Budget(max_rounds=1, max_pages=20, max_seconds=8, max_llm_calls=2),

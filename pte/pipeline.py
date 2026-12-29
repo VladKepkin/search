@@ -10,9 +10,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .connectors import WaybackConnector, target_wayback_domains
 from .connectors.base import ConnectorRegistry
 from .extract.llm import LLMExtractor
-from .extract.structured import extract_structured, page_kind
+from .extract.structured import extract_structured, extract_structured_json, page_kind
 from .extract.tables import CONTEXT_HINTS, detect_context, expand_kv_pair, extract_kv
 from .fetch import Fetcher, normalize_url
 from .gtin import find_gtins
@@ -22,7 +23,7 @@ from .match import entity_match, evaluate_variant_axes, model_presence, variant_
 from .models import (TIER_PRIOR, Anchor, Claim, EntityMatch, Identifiers, Lead, Output, Page, QueryHypothesis, QueryVariant, ResolvedField, Resolution,
                      RunMeta, SourceRef, Tier, Unresolved)
 from .normalize import normalize_value
-from .ontology import AttrSpec, category_path, spec_index, synonym_index
+from .ontology import BRAND_LEXICON, AttrSpec, category_path, spec_index, synonym_index
 from .policy import DomainPolicy
 from .query import hole_queries, normalize_model, understand
 from .truth import Ledger, truth_discovery
@@ -78,6 +79,22 @@ def context_of(key: str, raw: str) -> str | None:
     return detect_context(f"{key} {raw}")
 
 
+def _lookup_ids(ids: Identifiers, brand: str | None, model: str | None = None) -> Identifiers:
+    other = dict(ids.other)
+    if brand and "brand" not in other:
+        other["brand"] = brand
+    if model and "product_code" not in other:
+        other["product_code"] = model
+    return ids.model_copy(update={"other": other})
+
+
+_ALL_BRAND_DOMAINS: frozenset[str] = frozenset(
+    d.strip().lower().removeprefix("www.")
+    for info in BRAND_LEXICON.values()
+    for d in info.get("domains", ())
+)
+
+
 class Pipeline:
     def __init__(self, registry: ConnectorRegistry, fetcher: Fetcher, ledger: Ledger | None = None, llm: LLMExtractor | None = None,
                  budget: Budget | None = None, on_event: Callable[[str, Any], None] | None = None,
@@ -95,6 +112,13 @@ class Pipeline:
             self.policy = DomainPolicy.default()
 
     def _structured_for(self, page: Page, cache: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
+        if page.raw_json is not None:
+            if cache is not None and page.snapshot in cache:
+                return cache[page.snapshot]
+            st = extract_structured_json(page.raw_json)
+            if cache is not None:
+                cache[page.snapshot] = st
+            return st
         if page.html is None:
             return extract_structured(None)
         if cache is not None and page.snapshot in cache:
@@ -108,10 +132,30 @@ class Pipeline:
     async def anchor(self, h: QueryHypothesis, trace: Trace, *,
                      structured_cache: dict[str, dict[str, Any]] | None = None) -> tuple[Anchor, list[Page]]:
         queries = [v for v in h.variants if v.purpose == "anchor"][:6]
-        leads = await self.registry.search_all(queries) + await self.registry.lookup_all(h.identifiers)
+        lookup_ids = _lookup_ids(h.identifiers, h.brand, h.model)
+        leads = await self.registry.search_all(queries) + await self.registry.lookup_all(lookup_ids)
         for q in queries:
             trace.search_log["_anchor"].append(q.text)
         pages = await self.fetcher.fetch_many([l.url for l in leads][: self.budget.max_pages // 2])
+        if (
+            not self.fetcher.offline
+            and len(pages) < 2
+            and "wayback" not in {c.id for c in self.registry.connectors}
+        ):
+            explicit_tier_a = [
+                d for d, t in self.policy.tiers.items()
+                if t == "A" and d.strip().lower().removeprefix("www.") not in _ALL_BRAND_DOMAINS
+            ]
+            wb_domains = target_wayback_domains(h.brand, explicit_tier_a)
+            if wb_domains:
+                wb = WaybackConnector(wb_domains)
+                self.registry.register(wb)
+                wb_leads = await self.registry.search_all(queries[:3])
+                seen_urls = {p.url for p in pages}
+                wb_urls = [l.url for l in wb_leads if normalize_url(l.url) not in seen_urls]
+                if wb_urls:
+                    leads = leads + wb_leads
+                    pages = pages + await self.fetcher.fetch_many(wb_urls[: max(1, self.budget.max_pages // 4)])
         hints = {normalize_url(l.url): l.tier_hint for l in leads}
         axes = {t.split("=")[0]: t.split("=", 1)[1] for t in h.variant_tokens}
         tn = h.model_normalized or ""
@@ -218,12 +262,15 @@ class Pipeline:
                     offers.append({**o, "url": p.url, "seller": o.get("seller") or p.domain, "as_of": p.fetched_at})
             images += [{"url": u, "source": p.domain, "entity_match": m.score} for u in st["images"][:3]]
             raw_pairs: list[tuple[str, str, str, float, str, str | None]] = []  # key, raw, span, conf, extractor, explicit_ctx
+            st_ext = st.get("extractor") or "jsonld"
             for k, v in st["raw_fields"].items():
                 for k2, v2, span2, ctx2 in expand_kv_pair(k, v, f"{k}: {v}"):
-                    raw_pairs.append((k2, v2, span2, 0.95, "jsonld", ctx2))
-            for k, v, span in extract_kv(p.text):
-                for k2, v2, span2, ctx2 in expand_kv_pair(k, v, span):
-                    raw_pairs.append((k2, v2, span2, 0.85 if p.mime == "text/html" else 0.9, "kv", ctx2))
+                    raw_pairs.append((k2, v2, span2, 0.95, st_ext, ctx2))
+            skip_kv = p.raw_json is not None and st_ext in ("wikidata_json", "icecat_json", "barcode_json") and bool(st["raw_fields"])
+            if not skip_kv:
+                for k, v, span in extract_kv(p.text):
+                    for k2, v2, span2, ctx2 in expand_kv_pair(k, v, span):
+                        raw_pairs.append((k2, v2, span2, 0.85 if p.mime == "text/html" else 0.9, "kv", ctx2))
             found_on_page: set[str] = set()
             for key, raw, _span, _conf, _ext, _explicit_ctx in raw_pairs:
                 spec = specs.get(key) or map_key(key, syn)
@@ -377,7 +424,8 @@ class Pipeline:
             lead_hints: dict[str, str | None] = {}
             # harvest leads: anchor pages + harvest queries + id lookups
             hq = [v for v in h.variants if v.purpose in ("anchor", "harvest")]
-            leads = await self.registry.search_all(hq) + await self.registry.lookup_all(anchor.identifiers)
+            lookup_ids = _lookup_ids(anchor.identifiers, anchor.brand, anchor.model)
+            leads = await self.registry.search_all(hq) + await self.registry.lookup_all(lookup_ids)
             for l in leads:
                 lead_hints[normalize_url(l.url)] = l.tier_hint
             seen_urls = {p.url for p in pages}
