@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 import uuid
 from collections import defaultdict
@@ -12,21 +11,24 @@ from typing import Any, Callable
 
 from .connectors import WaybackConnector, target_wayback_domains
 from .connectors.base import ConnectorRegistry
+from .extract.barcode_image import barcode_image_available, recover_gtins_from_images
 from .extract.llm import LLMExtractor
 from .extract.structured import extract_structured, extract_structured_json, page_kind
 from .extract.tables import CONTEXT_HINTS, detect_context, expand_kv_pair, extract_kv
 from .fetch import Fetcher, normalize_url
+from .fingerprint import apply_negative_evidence, build_negative_evidence
 from .gtin import find_gtins
 from .guard import check_identity, cross_field, evidence_grounded, grounded, prefilter_claims
 from .independence import assign_clusters
+from .judge import ConflictJudge
 from .match import entity_match, evaluate_variant_axes, model_presence, variant_field_allowed
 from .models import (TIER_PRIOR, Anchor, Claim, EntityMatch, Identifiers, Lead, Output, Page, QueryHypothesis, QueryVariant, ResolvedField, Resolution,
                      RunMeta, SourceRef, Tier, Unresolved)
 from .normalize import normalize_value
-from .ontology import BRAND_LEXICON, AttrSpec, category_path, spec_index, synonym_index
+from .ontology import BRAND_LEXICON, AttrSpec, category_path, map_key, spec_index, synonym_index
 from .policy import DomainPolicy
 from .query import hole_queries, normalize_model, understand
-from .truth import Ledger, truth_discovery
+from .truth import Ledger, active_canonical_context, is_secondary_context_claim, truth_discovery
 
 __all__ = ["Budget", "CONTEXT_HINTS", "Pipeline", "TIER_BY_DOMAIN", "Trace", "context_of", "map_key", "resolve", "tier_for"]
 
@@ -42,6 +44,7 @@ class Budget:
     max_llm_calls: int = 8
     llm_min_match: float = 0.7
     llm_sparse_threshold: int = 4
+    max_judge_calls: int = 5
 
 
 @dataclass
@@ -60,19 +63,6 @@ def tier_for(page: Page, lead_hint: str | None, policy: DomainPolicy | None = No
     if TIER_BY_DOMAIN:
         base = base.with_overrides(tiers=TIER_BY_DOMAIN)
     return base.tier_for(page, lead_hint)
-
-
-def _key_norm(k: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", k.lower())).strip()
-
-
-def map_key(key: str, syn: list[tuple[str, AttrSpec]]) -> AttrSpec | None:
-    k = _key_norm(key)
-    for s, spec in syn:
-        s = _key_norm(s)
-        if k == s or k.startswith(s + " ") or k.endswith(" " + s) or (len(s) > 5 and s in k):
-            return spec
-    return None
 
 
 def context_of(key: str, raw: str) -> str | None:
@@ -98,7 +88,8 @@ _ALL_BRAND_DOMAINS: frozenset[str] = frozenset(
 class Pipeline:
     def __init__(self, registry: ConnectorRegistry, fetcher: Fetcher, ledger: Ledger | None = None, llm: LLMExtractor | None = None,
                  budget: Budget | None = None, on_event: Callable[[str, Any], None] | None = None,
-                 policy: DomainPolicy | None = None):
+                 policy: DomainPolicy | None = None,
+                 *, judge: ConflictJudge | None = None, enable_judge: bool = False):
         self.registry, self.fetcher = registry, fetcher
         self.ledger = ledger or Ledger()
         self.llm = llm or LLMExtractor()
@@ -110,6 +101,8 @@ class Pipeline:
             self.policy = DomainPolicy.default().with_overrides(tiers=TIER_BY_DOMAIN)
         else:
             self.policy = DomainPolicy.default()
+        self.enable_judge = enable_judge or (judge is not None)
+        self.judge = judge if judge is not None else (ConflictJudge(self.llm) if enable_judge else None)
 
     def _structured_for(self, page: Page, cache: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
         if page.raw_json is not None:
@@ -231,7 +224,8 @@ class Pipeline:
                       page_matches_out: dict[str, EntityMatch] | None = None,
                       page_tiers_out: dict[str, Tier] | None = None,
                       page_kinds_out: dict[str, str] | None = None,
-                      llm_urls_out: set[str] | None = None) -> tuple[list[Claim], list[dict], list[dict]]:
+                      llm_urls_out: set[str] | None = None,
+                      sibling_pages_out: list[Page] | None = None) -> tuple[list[Claim], list[dict], list[dict]]:
         specs = spec_index(anchor.category)
         syn = synonym_index(anchor.category)
         claims: list[Claim] = []
@@ -255,6 +249,8 @@ class Pipeline:
             spec_w = 1.0 if kind in ("product", "document") else 0.6
             trace.log(f"page {p.domain} tier={tier} match={m.score} ({m.reason}) kind={kind}")
             if m.score < 0.5:
+                if sibling_pages_out is not None and "only sibling model present" in m.reason:
+                    sibling_pages_out.append(p)
                 continue
             has_var_conflict = any(v in ("conflict_head", "conflict_body") for v in m.axes_verdict.values())
             if not has_var_conflict:
@@ -363,7 +359,7 @@ class Pipeline:
         run_id: str | None = None,
     ) -> Output:
         rid = run_id or ("run_" + uuid.uuid4().hex[:12])
-        warnings = cross_field(fields, trace.events)
+        warnings = cross_field(fields, trace.events, claims=claims)
         identity = self._identity(anchor, pages, lead_hints, trace)
         warnings += check_identity(identity, trace.events)
         warnings += [f"connector {c} failed" for c in sorted(self.registry.failed)]
@@ -414,12 +410,17 @@ class Pipeline:
         page_tiers: dict[str, Tier] = {}
         page_kinds: dict[str, str] = {}
         llm_extracted_urls: set[str] = set()
+        sibling_pages: list[Page] = []
+        raw_valid_claims: list[Claim] = []
+        penalized_urls: set[str] = set()
+        logged_neg_urls: set[str] = set()
         trace = Trace()
         run_id = "run_" + uuid.uuid4().hex[:12]
         try:
             h = understand(name, hints)
             trace.log(f"understand: brand={h.brand} model={h.model} category={h.category} variant={h.variant_tokens}")
             specs = spec_index(h.category)
+            syn = synonym_index(h.category)
             anchor, pages = await self.anchor(h, trace, structured_cache=st_cache)
             lead_hints: dict[str, str | None] = {}
             # harvest leads: anchor pages + harvest queries + id lookups
@@ -439,9 +440,56 @@ class Pipeline:
                 page_tiers_out=page_tiers,
                 page_kinds_out=page_kinds,
                 llm_urls_out=llm_extracted_urls,
+                sibling_pages_out=sibling_pages,
             )
-            claims = prefilter_claims(claims, specs, trace.events)
-            clusters = assign_clusters(claims, policy=self.policy)
+            raw_valid_claims = prefilter_claims(claims, specs, trace.events)
+
+            def _apply_neg() -> list[Claim]:
+                if not sibling_pages:
+                    return list(raw_valid_claims)
+                neg_ev = build_negative_evidence(
+                    sibling_pages,
+                    specs,
+                    syn,
+                    lambda p: self._structured_for(p, st_cache),
+                    category=h.category,
+                )
+                neg_logs: list[str] = []
+                new_pen: set[str] = set()
+                filtered = apply_negative_evidence(
+                    raw_valid_claims,
+                    neg_ev,
+                    specs,
+                    neg_logs,
+                    category=h.category,
+                    penalized_urls_out=new_pen,
+                )
+                for msg in neg_logs:
+                    if msg not in logged_neg_urls:
+                        logged_neg_urls.add(msg)
+                        trace.events.append(msg)
+                penalized_urls.update(new_pen)
+                return filtered
+
+            claims = _apply_neg()
+            if mode == "deep" and not anchor.identifiers.gtins and images and barcode_image_available():
+                matched_imgs = sorted(
+                    (im for im in images if (im.get("entity_match") or 0.0) >= 0.7 and im.get("url")),
+                    key=lambda im: -(im.get("entity_match") or 0.0),
+                )
+                img_urls = [im["url"] for im in matched_imgs]
+                if img_urls:
+                    recovered = await recover_gtins_from_images(img_urls, self.fetcher, max_images=3)
+                    for gtin, img_url in recovered:
+                        if gtin not in anchor.identifiers.gtins:
+                            anchor.identifiers.gtins.append(gtin)
+                        trace.log(f"barcode_image: recovered GTIN {gtin} from {img_url}")
+                    if recovered and not anchor.supporting_urls:
+                        best_pages = [(u, pm.score) for u, pm in page_matches.items() if pm.score >= 0.7]
+                        if best_pages:
+                            best_pages.sort(key=lambda kv: -kv[1])
+                            anchor.supporting_urls.append(best_pages[0][0])
+            clusters = assign_clusters(claims, page_texts={p.url: p.text for p in pages}, policy=self.policy)
             for c in claims:
                 c.independence_cluster = clusters.get(c.url)
             fields = truth_discovery(claims, specs, self.ledger, h.category)
@@ -476,12 +524,14 @@ class Pipeline:
                     page_tiers_out=page_tiers,
                     page_kinds_out=page_kinds,
                     llm_urls_out=llm_extracted_urls,
+                    sibling_pages_out=sibling_pages,
                 )
                 nc = prefilter_claims(nc, specs, trace.events)
-                claims += nc
+                raw_valid_claims += nc
+                claims = _apply_neg()
                 offers += no
                 images += ni
-                clusters = assign_clusters(claims, policy=self.policy)
+                clusters = assign_clusters(claims, page_texts={p.url: p.text for p in pages}, policy=self.policy)
                 for c in claims:
                     c.independence_cluster = clusters.get(c.url)
                 fields = truth_discovery(claims, specs, self.ledger, h.category)
@@ -493,17 +543,41 @@ class Pipeline:
                 prev_conf = conf
                 if gain < self.budget.gain_eps:
                     break
+            # judge unresolved conflicts before assembly
+            if self.judge is not None and self.judge.available():
+                fields = await self.judge.adjudicate_conflicts(
+                    anchor.canonical_name,
+                    fields,
+                    claims,
+                    specs,
+                    max_calls=self.budget.max_judge_calls,
+                    trace=trace,
+                )
+            offers = [o for o in offers if o.get("url") not in penalized_urls]
             # guard + assemble
             out = self.assemble_output(
                 anchor, h, specs, pages, claims, fields, offers, images, lead_hints, trace, rounds, mode, t0, cost_t0,
                 run_id=run_id,
             )
             # learn: ledger update
+            claims_by_field: dict[str, list[Claim]] = defaultdict(list)
+            for c in claims:
+                claims_by_field[c.field].append(c)
+            canonical_ctx_by_field: dict[str, str | None] = {
+                f: active_canonical_context(specs[f], fcs)
+                for f, fcs in claims_by_field.items()
+                if f in specs
+            }
+            from .normalize import equivalent
             for c in claims:
                 rf = fields.get(c.field)
-                if rf and rf.status in ("verified", "single_source"):
-                    from .normalize import equivalent
-                    self.ledger.update(c.domain, h.category, c.field, equivalent(rf.value, c.value, specs[c.field]))
+                if not rf or rf.status not in ("verified", "single_source"):
+                    continue
+                if rf.resolution is not None and rf.resolution.method == "judge":
+                    continue
+                if is_secondary_context_claim(c, canonical_ctx_by_field.get(c.field)):
+                    continue
+                self.ledger.update(c.domain, h.category, c.field, equivalent(rf.value, c.value, specs[c.field]))
             state: dict[str, Any] = {
                 "hypothesis": h,
                 "anchor": anchor,
@@ -561,7 +635,10 @@ class Pipeline:
         parts = []
         for c in rf.candidates[:3]:
             parts.append(f"{c.value}{' ' + c.unit if c.unit else ''} ({c.score:.2f}; {len(c.sources)} page(s){'; ' + c.rejected_reason if c.rejected_reason else ''})")
-        return "candidates: " + " vs ".join(parts)
+        reason = "candidates: " + " vs ".join(parts)
+        if rf.resolution and rf.resolution.judge_reason:
+            reason += f" | judge: {rf.resolution.judge_reason}"
+        return reason
 
 
 async def resolve(name: str, registry: ConnectorRegistry, fetcher: Fetcher, **kw) -> Output:

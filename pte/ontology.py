@@ -4,6 +4,7 @@ Real deployment loads this from versioned YAML; the prototype keeps it inline.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 
@@ -171,3 +172,16 @@ def synonym_index(category: str) -> list[tuple[str, AttrSpec]]:
 
 def category_path(category: str) -> list[str]:
     return CATEGORIES.get(category, CATEGORIES["generic"])["path"]
+
+
+def _key_norm(k: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", k.lower())).strip()
+
+
+def map_key(key: str, syn: list[tuple[str, AttrSpec]]) -> AttrSpec | None:
+    k = _key_norm(key)
+    for s, spec in syn:
+        s = _key_norm(s)
+        if k == s or k.startswith(s + " ") or k.endswith(" " + s) or (len(s) > 5 and s in k):
+            return spec
+    return None

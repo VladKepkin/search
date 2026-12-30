@@ -351,7 +351,16 @@ def _extract_tokens_from_usage(usage: Any) -> tuple[int, int]:
     return in_i, out_i
 
 
-def _unwrap_cli_output(raw: str) -> tuple[dict[str, Any] | None, int, int]:
+def _has_expected_keys(obj: dict[str, Any], expected_keys: Sequence[str]) -> bool:
+    if not expected_keys:
+        return True
+    return all(k in obj for k in expected_keys)
+
+
+def _unwrap_cli_output(
+    raw: str,
+    expected_keys: Sequence[str] = ("is_about_target", "claims"),
+) -> tuple[dict[str, Any] | None, int, int]:
     """Unwrap JSON output from raw LLM text, Claude/AGY/Gemini envelopes, or Codex JSONL."""
     text = (raw or "").strip()
     if not text:
@@ -370,7 +379,7 @@ def _unwrap_cli_output(raw: str) -> tuple[dict[str, Any] | None, int, int]:
         ti, to = _extract_tokens_from_usage(obj.get("usage"))
         in_tok += ti
         out_tok += to
-        if "is_about_target" in obj and "claims" in obj:
+        if _has_expected_keys(obj, expected_keys):
             return obj, in_tok, out_tok
         # Claude CLI envelope: structured_output / result
         if isinstance(obj.get("structured_output"), dict):
@@ -378,7 +387,7 @@ def _unwrap_cli_output(raw: str) -> tuple[dict[str, Any] | None, int, int]:
         for key in ("result", "response", "output", "content"):
             val = obj.get(key)
             if isinstance(val, dict):
-                if "is_about_target" in val and "claims" in val:
+                if _has_expected_keys(val, expected_keys):
                     return val, in_tok, out_tok
             elif isinstance(val, str):
                 parsed = _parse_json_fallback(val)
@@ -643,13 +652,13 @@ class LLMExtractor:
             raise RuntimeError(f"CLI exited with {proc.returncode}: {err_msg[:300]}")
         return stdout.decode("utf-8", errors="replace")
 
-    async def _extract_cli(self, prompt: str) -> tuple[bool, list[dict]]:
+    async def _run_cli_json(self, prompt: str, schema: dict[str, Any]) -> tuple[dict[str, Any] | None, int, int]:
         cfg = PROVIDERS[self.provider]  # type: ignore[index]
         binary_path = find_binary(cfg["binary"])
         if not binary_path:
             raise RuntimeError(f"CLI binary not found: {cfg['binary']}")
 
-        schema_str = json.dumps(STRICT_OUTPUT_SCHEMA, ensure_ascii=False)
+        schema_str = json.dumps(schema, ensure_ascii=False)
         effort = (os.getenv("PTE_LLM_EFFORT") or "").strip()
 
         with tempfile.TemporaryDirectory(prefix="pte_cli_ro_") as tmp_root:
@@ -708,7 +717,7 @@ class LLMExtractor:
                 cmd = [
                     binary_path,
                     "-p",
-                    "Extract product attributes from stdin and return ONLY the requested JSON object. Do not use tools.",
+                    "Return ONLY the requested JSON object for the input on stdin. Do not use tools.",
                     "--output-format", "json",
                 ]
                 if self.model:
@@ -720,9 +729,164 @@ class LLMExtractor:
 
             raw_out = await self._run_subprocess(cmd, stdin_text, cwd=cwd)
 
-        parsed, in_tok, out_tok = _unwrap_cli_output(raw_out)
+        expected_keys = tuple(schema.get("required") or ())
+        parsed, in_tok, out_tok = _unwrap_cli_output(raw_out, expected_keys=expected_keys)
+        return parsed, in_tok, out_tok
+
+    async def _extract_cli(self, prompt: str) -> tuple[bool, list[dict]]:
+        parsed, in_tok, out_tok = await self._run_cli_json(prompt, STRICT_OUTPUT_SCHEMA)
         self._record_usage(in_tok, out_tok)
         return _normalize_result(parsed)
+
+    async def complete_json(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        schema: dict[str, Any],
+        *,
+        tool_name: str = "emit_json",
+        tool_description: str = "Emit a JSON object matching the requested schema.",
+        max_tokens: int = 1000,
+    ) -> dict[str, Any] | None:
+        if not self.available():
+            return None
+        cfg = PROVIDERS[self.provider]  # type: ignore[index]
+        style = cfg["style"]
+        expected_keys = tuple(schema.get("required") or ())
+        schema_json = json.dumps(schema, ensure_ascii=False)
+        combined_prompt = f"{system_prompt}\n\n{user_prompt}\n\nJSON Schema:\n{schema_json}"
+
+        try:
+            if style == "mcp-sampling":
+                assert self.sampling_fn is not None
+                raw = await asyncio.wait_for(
+                    self.sampling_fn(system_prompt, f"{user_prompt}\n\nJSON Schema:\n{schema_json}", max_tokens),
+                    timeout=self.timeout,
+                )
+                if isinstance(raw, dict):
+                    self._record_usage(0, 0)
+                    return raw
+                parsed, in_tok, out_tok = _unwrap_cli_output(str(raw), expected_keys=expected_keys)
+                self._record_usage(in_tok, out_tok)
+                return parsed if isinstance(parsed, dict) else None
+
+            if style == "acp":
+                client = self._get_acp_client()
+                raw_text, usage = await client.prompt(
+                    combined_prompt,
+                    model=self.model or None,
+                    timeout=self.timeout,
+                )
+                in_tok, out_tok = _extract_tokens_from_usage(usage)
+                parsed, parsed_in, parsed_out = _unwrap_cli_output(raw_text, expected_keys=expected_keys)
+                self._record_usage(in_tok or parsed_in, out_tok or parsed_out)
+                return parsed if isinstance(parsed, dict) else None
+
+            if style == "cli":
+                parsed, in_tok, out_tok = await self._run_cli_json(combined_prompt, schema)
+                self._record_usage(in_tok, out_tok)
+                return parsed if isinstance(parsed, dict) else None
+
+            # HTTP API providers (anthropic, openai-compatible)
+            url = f"{self.base_url}{cfg['endpoint']}"
+            http = self._get_client()
+
+            if style == "anthropic":
+                headers = {
+                    "x-api-key": self.key or "",
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                }
+                payload = {
+                    "model": self.model,
+                    "max_tokens": max_tokens,
+                    "temperature": 0,
+                    "system": system_prompt,
+                    "tools": [{
+                        "name": tool_name,
+                        "description": tool_description,
+                        "input_schema": schema,
+                    }],
+                    "tool_choice": {"type": "tool", "name": tool_name},
+                    "messages": [{"role": "user", "content": user_prompt}],
+                }
+                resp = await http.post(url, headers=headers, json=payload, timeout=self.timeout)
+                resp.raise_for_status()
+                body = resp.json()
+                in_tok, out_tok = _extract_tokens_from_usage(body.get("usage"))
+                self._record_usage(in_tok, out_tok)
+                for block in body.get("content") or []:
+                    if isinstance(block, dict) and block.get("type") == "tool_use":
+                        inp = block.get("input")
+                        data = inp if isinstance(inp, dict) else json.loads(inp)
+                        return data if isinstance(data, dict) else None
+                return None
+
+            # OpenAI-compatible (openai, gemini, openrouter, ollama)
+            headers = {"content-type": "application/json"}
+            if self.key:
+                headers["authorization"] = f"Bearer {self.key}"
+            tool_choice: Any = "auto" if self.provider == "ollama" else {
+                "type": "function",
+                "function": {"name": tool_name},
+            }
+            bare_model = self.model.split("/", 1)[-1].lower()
+            is_openai_reasoning = self.provider == "openai" and bare_model.startswith(("gpt-5", "o1", "o3", "o4"))
+            payload = {
+                "model": self.model,
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": tool_name,
+                        "description": tool_description,
+                        "parameters": schema,
+                    },
+                }],
+                "tool_choice": tool_choice,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            if is_openai_reasoning:
+                payload["max_completion_tokens"] = max(max_tokens, 2000)
+            else:
+                payload["max_tokens"] = max_tokens
+                payload["temperature"] = 0
+
+            resp = await http.post(url, headers=headers, json=payload, timeout=self.timeout)
+            resp.raise_for_status()
+            body = resp.json()
+            in_tok, out_tok = _extract_tokens_from_usage(body.get("usage"))
+            self._record_usage(in_tok, out_tok)
+
+            choices = body.get("choices") or []
+            if not choices:
+                return None
+            msg = (choices[0] or {}).get("message") or {}
+            tool_calls = msg.get("tool_calls") or []
+            if tool_calls:
+                args = ((tool_calls[0] or {}).get("function") or {}).get("arguments")
+                data = args if isinstance(args, dict) else json.loads(args)
+                return data if isinstance(data, dict) else None
+            content = msg.get("content") or ""
+            if isinstance(content, str):
+                parsed = _parse_json_fallback(content)
+                return parsed if isinstance(parsed, dict) else None
+            return None
+        except (
+            ACPError,
+            httpx.HTTPError,
+            asyncio.TimeoutError,
+            json.JSONDecodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OSError,
+            RuntimeError,
+        ):
+            self.usage.errors += 1
+            return None
 
     async def extract(self, text: str, target: str, specs: list[AttrSpec]) -> tuple[bool, list[dict]]:
         if not self.available():

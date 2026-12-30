@@ -76,6 +76,7 @@ def main(argv=None):
     ap.add_argument("--http-backend", choices=["httpx", "curl_cffi", "auto"], default="httpx", help="HTTP client backend")
     ap.add_argument("--js-fallback", action="store_true", help="enable Playwright JS rendering fallback for SPA pages")
     ap.add_argument("--pdf-engine", choices=["pdfplumber", "docling", "auto"], default="pdfplumber", help="PDF extraction engine")
+    ap.add_argument("--judge", action="store_true", help="adjudicate unresolved field conflicts with LLM judge")
     args = ap.parse_args(raw_argv)
     budget = {
         "fast": Budget(max_rounds=1, max_pages=20, max_seconds=8, max_llm_calls=2),
@@ -91,7 +92,7 @@ def main(argv=None):
 
     async def go():
         async with fetcher, llm:
-            p = Pipeline(reg, fetcher, llm=llm, budget=budget, policy=policy)
+            p = Pipeline(reg, fetcher, llm=llm, budget=budget, policy=policy, enable_judge=args.judge)
             return await p.run(args.name, hints={"category": args.category} if args.category else None, mode=args.mode)
 
     out = asyncio.run(go())

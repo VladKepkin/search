@@ -279,11 +279,11 @@ def _conflict_reason(rf: ResolvedField) -> str:
 
 
 def recompute_truth(session: Session) -> None:
-    clusters = assign_clusters(session.claims, policy=session.policy)
+    clusters = assign_clusters(session.claims, page_texts={p.url: p.text for p in session.pages}, policy=session.policy)
     for c in session.claims:
         c.independence_cluster = clusters.get(c.url)
     session.fields = truth_discovery(session.claims, session.specs, session.ledger, session.anchor.category)
-    session.warnings = cross_field(session.fields, session.trace.events)
+    session.warnings = cross_field(session.fields, session.trace.events, claims=session.claims)
     unresolved: list[Unresolved] = []
     for key, spec in session.specs.items():
         rf = session.fields.get(key)

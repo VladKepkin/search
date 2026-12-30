@@ -17,6 +17,7 @@ llm = ["anthropic>=0.40"]
 live = ["curl-cffi>=0.7"]
 js = ["playwright>=1.48"]
 pdf-deep = ["docling>=2.0"]
+vision = ["zxing-cpp>=2.2", "Pillow>=10"]
 dev = ["pytest>=8", "fpdf2>=2.7"]
 
 [project.scripts]

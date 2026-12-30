@@ -121,3 +121,47 @@ class MCPSamplingBackend:
         self.usage.input_tokens += in_tok
         self.usage.output_tokens += out_tok
         return _normalize_result(parsed)
+
+    async def complete_json(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        schema: dict[str, Any],
+        *,
+        tool_name: str = "emit_json",
+        tool_description: str = "Emit a JSON object matching the requested schema.",
+        max_tokens: int = 1000,
+    ) -> dict[str, Any] | None:
+        del tool_name, tool_description
+        if not self.available():
+            return None
+        schema_json = json.dumps(schema, ensure_ascii=False)
+        prompt = f"{user_prompt}\n\nJSON Schema:\n{schema_json}"
+        params: dict[str, Any] = {
+            "messages": [{"role": "user", "content": {"type": "text", "text": prompt}}],
+            "systemPrompt": system_prompt,
+            "modelPreferences": {
+                "costPriority": 0.6,
+                "speedPriority": 0.7,
+                "intelligencePriority": 0.7,
+            },
+            "temperature": 0.0,
+            "maxTokens": max_tokens,
+        }
+        try:
+            result = await asyncio.wait_for(self._request_sampling(params), timeout=self.timeout)
+        except Exception as exc:
+            self.usage.errors += 1
+            self._consecutive_errors += 1
+            if _is_method_not_found(exc) or self._consecutive_errors >= 2:
+                self._disabled = True
+            return None
+
+        self._consecutive_errors = 0
+        raw_text = _extract_response_text(result)
+        expected_keys = tuple(schema.get("required") or ())
+        parsed, in_tok, out_tok = _unwrap_cli_output(raw_text, expected_keys=expected_keys)
+        self.usage.calls += 1
+        self.usage.input_tokens += in_tok
+        self.usage.output_tokens += out_tok
+        return parsed if isinstance(parsed, dict) else None

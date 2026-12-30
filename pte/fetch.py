@@ -830,6 +830,69 @@ class Fetcher:
             return await self._client.get(url, allow_redirects=True)
         return await self._client.get(url)
 
+    async def fetch_bytes(
+        self,
+        url: str,
+        *,
+        max_bytes: int = 5 * 1024 * 1024,
+        allowed_mime_prefix: str | None = None,
+    ) -> bytes | None:
+        """Fetch raw bytes (e.g. product images for barcode recovery) with size & MIME guards."""
+        url = normalize_url(url)
+        if urlsplit(url).scheme not in ("http", "https"):
+            return None
+        prefix = allowed_mime_prefix.lower() if allowed_mime_prefix else None
+
+        if url in self.local_map:
+            path = self.local_map[url]
+            try:
+                data = path.read_bytes()
+            except OSError:
+                return None
+            if len(data) > max_bytes:
+                return None
+            self.stats["cache_hits"] += 1
+            return data
+
+        cached = self._read_cache(url)
+        if cached is not None:
+            meta, data = cached
+            if prefix is not None and not str(meta.get("mime", "")).lower().startswith(prefix):
+                return None
+            if len(data) > max_bytes:
+                return None
+            self.stats["cache_hits"] += 1
+            return data
+
+        if self.offline or (self._client is None and getattr(self, "_curl_session", None) is None):
+            return None
+
+        netloc = _netloc_of(url)
+        try:
+            async with self._global, self._sem_for(netloc):
+                r = await self._http_get(url)
+        except Exception:
+            self.stats["failed"] += 1
+            return None
+
+        status = int(r.status_code)
+        if status != 200:
+            self.stats["failed"] += 1
+            return None
+
+        mime = r.headers.get("content-type", "").split(";")[0].strip().lower()
+        if prefix is not None and not mime.startswith(prefix):
+            return None
+
+        content: bytes = r.content
+        if len(content) > max_bytes:
+            return None
+
+        final_url = str(r.url)
+        self.stats["fetched"] += 1
+        self._write_cache(url, final_url, status, mime, content, fetched_at=now_iso())
+        return content
+
     async def fetch(self, url: str) -> Page | None:
         url = normalize_url(url)
         if url in self.local_map:
