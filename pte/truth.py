@@ -50,17 +50,37 @@ class Group:
 
 
 class Ledger:
-    """Per (domain, category, field) Beta posterior of agreement with final truth. In-memory for the prototype."""
+    """Per (domain, category, field) Beta posterior of agreement with final truth."""
 
     def __init__(self):
         self.ab: dict[tuple[str, str, str], list[float]] = defaultdict(lambda: [1.0, 1.0])
+        self._deltas: dict[tuple[str, str, str], list[float]] = defaultdict(lambda: [0.0, 0.0])
 
     def weight(self, domain: str, category: str, fld: str) -> float:
         a, b = self.ab[(domain, category, fld)]
         return a / (a + b)
 
     def update(self, domain: str, category: str, fld: str, agree: bool):
-        self.ab[(domain, category, fld)][0 if agree else 1] += 1
+        idx = 0 if agree else 1
+        key = (domain, category, fld)
+        self.ab[key][idx] += 1.0
+        self._deltas[key][idx] += 1.0
+
+    def load_entries(self, rows: Sequence[tuple[str, str, str, float, float]]) -> None:
+        for domain, category, fld, alpha, beta in rows:
+            self.ab[(domain, category, fld)] = [float(alpha), float(beta)]
+
+    def pop_deltas(self) -> dict[tuple[str, str, str], tuple[float, float]]:
+        out = {
+            k: (v[0], v[1])
+            for k, v in self._deltas.items()
+            if v[0] != 0.0 or v[1] != 0.0
+        }
+        self._deltas.clear()
+        return out
+
+
+SourceReliabilityLedger = Ledger
 
 
 def local_weight(c: Claim, ledger: Ledger, category: str) -> float:
@@ -237,7 +257,14 @@ def _reject_reason(g: Group, win: Group) -> str:
     return "; ".join(parts)
 
 
-def truth_discovery(claims: list[Claim], specs: dict[str, AttrSpec], ledger: Ledger, category: str, iters: int = 5) -> dict[str, ResolvedField]:
+def truth_discovery(
+    claims: list[Claim],
+    specs: dict[str, AttrSpec],
+    ledger: Ledger,
+    category: str,
+    iters: int = 5,
+    weights_out: dict[str, float] | None = None,
+) -> dict[str, ResolvedField]:
     """CRH-style: alternate between field truths and per-domain agreement weights within this run."""
     by_field: dict[str, list[Claim]] = defaultdict(list)
     for c in claims:
@@ -271,4 +298,7 @@ def truth_discovery(claims: list[Claim], specs: dict[str, AttrSpec], ledger: Led
             break
     else:
         result = {f: resolve_field(specs[f], cs, ledger, category, source_w) for f, cs in by_field.items() if f in specs}
+    if weights_out is not None:
+        weights_out.clear()
+        weights_out.update(source_w)
     return result

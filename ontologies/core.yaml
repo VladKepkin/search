@@ -1,0 +1,351 @@
+ontology_version: "2026.12"
+id: "core"
+extends: null
+path:
+  - "generic"
+keywords: []
+variant_axes:
+  - "color"
+discriminative_fields:
+  - "weight_g"
+  - "length_mm"
+  - "width_mm"
+  - "height_mm"
+
+core_attributes:
+  - key: "weight_g"
+    section: "core"
+    kind: "number"
+    unit: "g"
+    synonyms:
+      - "weight"
+      - "вага"
+      - "вес"
+      - "gewicht"
+      - "masa"
+      - "waga"
+      - "net weight"
+      - "product weight"
+    tolerance: 0.03
+    range: [1, 500000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "weight"
+      uk: "вага"
+      de: "Gewicht"
+  - key: "length_mm"
+    section: "core"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "length"
+      - "довжина"
+      - "länge"
+      - "długość"
+    tolerance: 0.03
+    range: [1, 20000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "width_mm"
+    section: "core"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "width"
+      - "ширина"
+      - "breite"
+      - "szerokość"
+    tolerance: 0.03
+    range: [1, 20000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "height_mm"
+    section: "core"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "height"
+      - "висота"
+      - "höhe"
+      - "wysokość"
+    tolerance: 0.03
+    range: [1, 20000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "color"
+    section: "core"
+    kind: "string"
+    synonyms:
+      - "color"
+      - "colour"
+      - "колір"
+      - "цвет"
+      - "farbe"
+      - "kolor"
+    variant_specific: true
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
+  - key: "warranty_months"
+    section: "core"
+    kind: "number"
+    unit: "months"
+    synonyms:
+      - "warranty"
+      - "гарантія"
+      - "гарантия"
+      - "garantie"
+      - "gwarancja"
+    tolerance: 0.0
+    range: [0, 240]
+    weight: 0.7
+    expected_in: ["retail"]
+    human:
+      en: "warranty"
+      uk: "гарантія"
+      de: "Garantie"
+  - key: "country_of_origin"
+    section: "core"
+    kind: "string"
+    synonyms:
+      - "country of origin"
+      - "made in"
+      - "країна виробник"
+      - "страна производитель"
+      - "herstellungsland"
+    weight: 0.4
+    expected_in: ["retail", "datasheet"]
+  - key: "in_the_box"
+    section: "core"
+    kind: "list"
+    synonyms:
+      - "in the box"
+      - "package contents"
+      - "комплектація"
+      - "комплектация"
+      - "lieferumfang"
+      - "scope of delivery"
+    variant_specific: true
+    weight: 0.5
+    expected_in: ["retail", "datasheet"]
+
+enums:
+  motor_type:
+    brushless:
+      - "brushless"
+      - "безщітковий"
+      - "бесщеточный"
+      - "bürstenlos"
+      - "bl"
+    brushed:
+      - "brushed"
+      - "щітковий"
+      - "щеточный"
+      - "bürsten"
+  panel_type:
+    oled:
+      - "oled"
+      - "amoled"
+      - "qd-oled"
+      - "woled"
+    ips:
+      - "ips"
+      - "nano ips"
+      - "fast ips"
+      - "pls"
+    va:
+      - "va"
+      - "sva"
+      - "mva"
+    tn:
+      - "tn"
+    mini_led:
+      - "mini-led"
+      - "miniled"
+      - "mini led"
+  os:
+    ios:
+      - "ios"
+      - "iphone os"
+    android:
+      - "android"
+      - "hyperos"
+      - "one ui"
+    windows:
+      - "windows"
+      - "win 11"
+      - "win 10"
+    macos:
+      - "macos"
+      - "os x"
+    linux:
+      - "linux"
+      - "ubuntu"
+      - "debian"
+    chromeos:
+      - "chromeos"
+      - "chrome os"
+  sensor_format:
+    full_frame:
+      - "full frame"
+      - "full-frame"
+      - "35mm"
+      - "ff"
+    aps_c:
+      - "aps-c"
+      - "apsc"
+      - "dx"
+    micro_four_thirds:
+      - "micro four thirds"
+      - "mft"
+      - "m4/3"
+      - "4/3"
+    medium_format:
+      - "medium format"
+      - "gfx"
+  print_technology:
+    fdm:
+      - "fdm"
+      - "fff"
+    sla:
+      - "sla"
+    msla:
+      - "msla"
+      - "lcd"
+    sls:
+      - "sls"
+  headphone_type:
+    over_ear:
+      - "over-ear"
+      - "over ear"
+      - "circumaural"
+      - "повнорозмірні"
+    on_ear:
+      - "on-ear"
+      - "on ear"
+      - "supra-aural"
+      - "накладні"
+    in_ear:
+      - "in-ear"
+      - "in ear"
+      - "tws"
+      - "earbuds"
+      - "внутрішньоканальні"
+
+brands:
+  bosch:
+    aliases: ["bosch", "bosch professional"]
+    langs: ["en", "de", "uk"]
+    domains: ["bosch-professional.com", "bosch-diy.com", "bosch-home.com"]
+  makita:
+    aliases: ["makita"]
+    langs: ["en", "ja", "uk"]
+    domains: ["makitatools.com", "makita.biz", "makita.de", "makita.ua"]
+  dewalt:
+    aliases: ["dewalt", "de walt"]
+    langs: ["en", "uk"]
+    domains: ["dewalt.com", "dewalt.co.uk", "dewalt.eu"]
+  milwaukee:
+    aliases: ["milwaukee"]
+    langs: ["en", "de"]
+    domains: ["milwaukeetool.com", "milwaukeetool.eu"]
+  apple:
+    aliases: ["apple", "iphone", "macbook"]
+    langs: ["en"]
+    domains: ["apple.com", "support.apple.com"]
+  samsung:
+    aliases: ["samsung", "galaxy"]
+    langs: ["en", "ko"]
+    domains: ["samsung.com"]
+  xiaomi:
+    aliases: ["xiaomi", "redmi", "poco"]
+    langs: ["en", "zh"]
+    domains: ["mi.com"]
+  fluke:
+    aliases: ["fluke"]
+    langs: ["en"]
+    domains: ["fluke.com"]
+  siemens:
+    aliases: ["siemens"]
+    langs: ["en", "de"]
+    domains: ["siemens.com", "mall.industry.siemens.com"]
+  skf:
+    aliases: ["skf"]
+    langs: ["en", "de"]
+    domains: ["skf.com"]
+  lenovo:
+    aliases: ["lenovo", "thinkpad"]
+    langs: ["en"]
+    domains: ["psref.lenovo.com", "lenovo.com"]
+  creality:
+    aliases: ["creality", "ender"]
+    langs: ["en", "zh"]
+    domains: ["creality.com"]
+  bambu:
+    aliases: ["bambu lab", "bambulab", "bambu"]
+    langs: ["en", "zh"]
+    domains: ["bambulab.com"]
+  prusa:
+    aliases: ["prusa", "prusa research", "original prusa"]
+    langs: ["en", "cs"]
+    domains: ["prusa3d.com", "help.prusa3d.com"]
+  mikrotik:
+    aliases: ["mikrotik", "routerboard"]
+    langs: ["en"]
+    domains: ["mikrotik.com"]
+  ubiquiti:
+    aliases: ["ubiquiti", "unifi", "ubnt"]
+    langs: ["en"]
+    domains: ["ui.com", "store.ui.com"]
+  tp-link:
+    aliases: ["tp-link", "tplink", "omada", "deco"]
+    langs: ["en"]
+    domains: ["tp-link.com"]
+  sony:
+    aliases: ["sony"]
+    langs: ["en", "ja"]
+    domains: ["sony.com", "sony.ua"]
+  canon:
+    aliases: ["canon"]
+    langs: ["en", "ja"]
+    domains: ["canon.com", "usa.canon.com"]
+  nikon:
+    aliases: ["nikon"]
+    langs: ["en", "ja"]
+    domains: ["nikon.com", "nikonusa.com"]
+  fujifilm:
+    aliases: ["fujifilm", "fuji"]
+    langs: ["en", "ja"]
+    domains: ["fujifilm.com", "fujifilm-x.com"]
+  sennheiser:
+    aliases: ["sennheiser"]
+    langs: ["en", "de"]
+    domains: ["sennheiser.com", "sennheiser-hearing.com"]
+  lg:
+    aliases: ["lg", "lg electronics"]
+    langs: ["en", "ko"]
+    domains: ["lg.com"]
+  philips:
+    aliases: ["philips"]
+    langs: ["en", "nl"]
+    domains: ["philips.com", "philips.ua"]
+  dyson:
+    aliases: ["dyson"]
+    langs: ["en"]
+    domains: ["dyson.com"]
+  dell:
+    aliases: ["dell", "alienware", "xps"]
+    langs: ["en"]
+    domains: ["dell.com"]
+  asus:
+    aliases: ["asus", "rog", "zenbook", "vivobook"]
+    langs: ["en"]
+    domains: ["asus.com"]
+  hp:
+    aliases: ["hp", "hewlett-packard", "elitebook", "spectre"]
+    langs: ["en"]
+    domains: ["hp.com", "support.hp.com"]
+  google:
+    aliases: ["google", "pixel"]
+    langs: ["en"]
+    domains: ["store.google.com", "support.google.com"]

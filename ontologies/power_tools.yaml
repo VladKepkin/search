@@ -1,0 +1,169 @@
+id: "tools/power_tools"
+extends: "core"
+path:
+  - "tools"
+  - "power_tools"
+keywords:
+  - "drill"
+  - "driver"
+  - "screwdriver"
+  - "шуруповерт"
+  - "шуруповёрт"
+  - "дриль"
+  - "дрель"
+  - "akkuschrauber"
+  - "bohrschrauber"
+  - "grinder"
+  - "болгарка"
+  - "gsr"
+  - "gsb"
+  - "gdr"
+  - "dhp"
+  - "dga"
+  - "dtd"
+  - "impact"
+variant_axes:
+  - "kit"
+  - "battery_capacity_ah"
+  - "color"
+discriminative_fields:
+  - "voltage_v"
+  - "max_torque_hard_nm"
+  - "max_torque_soft_nm"
+  - "no_load_speed_rpm"
+  - "chuck_type"
+  - "weight_g"
+
+attributes:
+  - key: "voltage_v"
+    section: "attributes"
+    kind: "number"
+    unit: "V"
+    synonyms:
+      - "voltage"
+      - "battery voltage"
+      - "напруга"
+      - "напряжение"
+      - "spannung"
+      - "akkuspannung"
+      - "napięcie"
+    tolerance: 0.0
+    range: [1, 1000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "max_torque_hard_nm"
+    section: "attributes"
+    kind: "number"
+    unit: "Nm"
+    synonyms:
+      - "max torque hard"
+      - "max. torque (hard)"
+      - "torque hard"
+      - "max torque"
+      - "maximum torque"
+      - "max. torque"
+      - "hard torque"
+      - "крутний момент жорсткий"
+      - "крутящий момент жесткий"
+      - "drehmoment hart"
+      - "max. drehmoment"
+    tolerance: 0.0
+    range: [0.1, 5000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "torque"
+      uk: "крутний момент"
+      de: "Drehmoment"
+  - key: "max_torque_soft_nm"
+    section: "attributes"
+    kind: "number"
+    unit: "Nm"
+    synonyms:
+      - "max torque soft"
+      - "max. torque (soft)"
+      - "torque soft"
+      - "soft torque"
+      - "крутний момент м'який"
+      - "drehmoment weich"
+    tolerance: 0.0
+    range: [0.1, 5000]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "no_load_speed_rpm"
+    section: "attributes"
+    kind: "number"
+    unit: "rpm"
+    synonyms:
+      - "no-load speed"
+      - "no load speed"
+      - "rated speed"
+      - "швидкість холостого ходу"
+      - "число оборотов"
+      - "leerlaufdrehzahl"
+      - "obroty"
+    tolerance: 0.02
+    range: [1, 100000]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "no-load speed"
+      uk: "обороти"
+      de: "Leerlaufdrehzahl"
+  - key: "chuck_capacity_mm"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "chuck capacity"
+      - "chuck range"
+      - "діаметр патрона"
+      - "патрон"
+      - "bohrfutterspannbereich"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
+  - key: "chuck_type"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "chuck type"
+      - "chuck"
+      - "тип патрона"
+      - "bohrfutter"
+    weight: 0.5
+    expected_in: ["retail", "datasheet"]
+  - key: "battery_capacity_ah"
+    section: "attributes"
+    kind: "number"
+    unit: "Ah"
+    synonyms:
+      - "battery capacity"
+      - "ємність акумулятора"
+      - "емкость аккумулятора"
+      - "akkukapazität"
+    tolerance: 0.0
+    range: [0.1, 100]
+    variant_specific: true
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "motor_type"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "motor type"
+      - "motor"
+      - "тип двигуна"
+      - "тип двигателя"
+      - "motortyp"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
+  - key: "battery_included"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "battery included"
+      - "batteries included"
+      - "акумулятор в комплекті"
+      - "akku im lieferumfang"
+    variant_specific: true
+    weight: 0.5
+    expected_in: ["retail", "datasheet"]

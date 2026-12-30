@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -893,7 +893,13 @@ class Fetcher:
         self._write_cache(url, final_url, status, mime, content, fetched_at=now_iso())
         return content
 
-    async def fetch(self, url: str) -> Page | None:
+    async def fetch(
+        self,
+        url: str,
+        *,
+        bypass_cache: bool = False,
+        on_rejected: Callable[[str, str, str, int], None] | None = None,
+    ) -> Page | None:
         url = normalize_url(url)
         if url in self.local_map:
             path = self.local_map[url]
@@ -908,36 +914,41 @@ class Fetcher:
             self.stats["cache_hits"] += 1
             return await self._build_page_async(url, url, 200, mime, data, True)
 
-        cached = self._read_cache(url)
-        if cached is not None:
-            meta, data = cached
-            self.stats["cache_hits"] += 1
-            return await self._build_page_async(
-                url,
-                meta["final_url"],
-                meta["status"],
-                meta["mime"],
-                data,
-                True,
-                fetched_at=meta.get("fetched_at"),
-                sha256=meta.get("sha256"),
-            )
+        if not bypass_cache:
+            cached = self._read_cache(url)
+            if cached is not None:
+                meta, data = cached
+                self.stats["cache_hits"] += 1
+                return await self._build_page_async(
+                    url,
+                    meta["final_url"],
+                    meta["status"],
+                    meta["mime"],
+                    data,
+                    True,
+                    fetched_at=meta.get("fetched_at"),
+                    sha256=meta.get("sha256"),
+                )
 
         if self.offline or self._client is None:
             return None
 
         r = None
+        last_exc: Exception | None = None
         netloc = _netloc_of(url)
         for attempt in range(self.max_retries + 1):
             retry_delay: float | None = None
             try:
                 async with self._global, self._sem_for(netloc):
                     r = await self._http_get(url)
-            except Exception:
+            except Exception as exc:
+                last_exc = exc
                 if attempt < self.max_retries:
                     retry_delay = min(self.max_retry_after, self.retry_base_delay * (2 ** attempt))
                 else:
                     self.stats["failed"] += 1
+                    if on_rejected is not None:
+                        on_rejected(url, "fetch_failed", str(exc)[:200], 0)
                     return None
             else:
                 status = int(r.status_code)
@@ -953,6 +964,8 @@ class Fetcher:
 
         if r is None:
             self.stats["failed"] += 1
+            if on_rejected is not None:
+                on_rejected(url, "fetch_failed", str(last_exc)[:200] if last_exc else "no_response", 0)
             return None
 
         status = int(r.status_code)
@@ -963,15 +976,30 @@ class Fetcher:
 
         if "html" in mime:
             html_probe = content.decode("utf-8", errors="replace")
-            if detect_challenge(status, html_probe, headers) is not None:
+            challenge = detect_challenge(status, html_probe, headers)
+            if challenge is not None:
                 self.stats["blocked"] += 1
+                if on_rejected is not None:
+                    on_rejected(url, "challenge", challenge, status)
                 return None
-        elif status in (403, 451) or detect_challenge(status, "", headers) is not None:
+        elif status in (403, 451):
+            challenge = detect_challenge(status, "", headers) or f"http_{status}"
             self.stats["blocked"] += 1
+            if on_rejected is not None:
+                on_rejected(url, "challenge", challenge, status)
             return None
+        else:
+            challenge = detect_challenge(status, "", headers)
+            if challenge is not None:
+                self.stats["blocked"] += 1
+                if on_rejected is not None:
+                    on_rejected(url, "challenge", challenge, status)
+                return None
 
         if status >= 400:
             self.stats["failed"] += 1
+            if on_rejected is not None:
+                on_rejected(url, "fetch_failed", f"http_{status}", status)
             return None
 
         precomputed_text: str | None = None
@@ -987,8 +1015,11 @@ class Fetcher:
                 async with self._js_sem:
                     rendered = await renderer.render(final_url, timeout=self.js_timeout)
                 if rendered is not None:
-                    if detect_challenge(200, rendered) is not None:
+                    rendered_challenge = detect_challenge(200, rendered)
+                    if rendered_challenge is not None:
                         self.stats["blocked"] += 1
+                        if on_rejected is not None:
+                            on_rejected(url, "challenge", rendered_challenge, 200)
                         return None
                     rendered_text = _html_with_hydration(rendered)
                     if len(rendered_text.strip()) > len(hydrated_text.strip()):
@@ -1019,12 +1050,18 @@ class Fetcher:
             precomputed_text=precomputed_text,
         )
 
-    async def fetch_many(self, urls: list[str]) -> list[Page]:
+    async def fetch_many(
+        self,
+        urls: list[str],
+        *,
+        bypass_cache: bool = False,
+        on_rejected: Callable[[str, str, str, int], None] | None = None,
+    ) -> list[Page]:
         seen, uniq = set(), []
         for u in urls:
             n = normalize_url(u)
             if n not in seen:
                 seen.add(n)
                 uniq.append(n)
-        pages = await asyncio.gather(*(self.fetch(u) for u in uniq))
+        pages = await asyncio.gather(*(self.fetch(u, bypass_cache=bypass_cache, on_rejected=on_rejected) for u in uniq))
         return [p for p in pages if p is not None and p.text.strip()]

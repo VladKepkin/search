@@ -1,0 +1,65 @@
+id: "electronics"
+extends: "core"
+path:
+  - "electronics"
+keywords: []
+variant_axes:
+  - "color"
+discriminative_fields:
+  - "weight_g"
+  - "power_consumption_w"
+  - "ip_rating"
+
+attributes:
+  - key: "ip_rating"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "ip rating"
+      - "ingress protection"
+      - "protection class"
+      - "water resistance"
+      - "клас захисту"
+      - "ступінь захисту"
+      - "защита от влаги"
+      - "schutzart"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "IP rating"
+      uk: "клас захисту"
+      de: "Schutzart"
+  - key: "wireless_connectivity"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "wireless"
+      - "connectivity"
+      - "bluetooth"
+      - "wi-fi"
+      - "бездротове підключення"
+      - "безпровідні інтерфейси"
+      - "беспроводные интерфейсы"
+      - "konnektivität"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
+  - key: "power_consumption_w"
+    section: "attributes"
+    kind: "number"
+    unit: "W"
+    synonyms:
+      - "power consumption"
+      - "rated power"
+      - "tdp"
+      - "споживана потужність"
+      - "потужність"
+      - "потребляемая мощность"
+      - "leistungsaufnahme"
+    tolerance: 0.02
+    range: [0.1, 20000]
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "power consumption"
+      uk: "споживана потужність"
+      de: "Leistungsaufnahme"

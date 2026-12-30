@@ -10,7 +10,7 @@ from .extract.tables import detect_context, expand_kv_pair, extract_kv
 from .guard import grounded, in_range
 from .models import Claim, Page
 from .normalize import equivalent, normalize_value
-from .ontology import AttrSpec, map_key
+from .ontology import CATEGORIES, AttrSpec, map_key
 from .truth import CANONICAL_CONTEXT_PRIORITY, active_canonical_context, is_secondary_context_claim
 
 DISCRIMINATIVE_FIELDS: dict[str, tuple[str, ...]] = {
@@ -40,8 +40,12 @@ _PACKAGE_SKIP_FIELDS = frozenset({"weight_g", "length_mm", "width_mm", "height_m
 
 
 def _discriminative_set(specs: Mapping[str, AttrSpec], category: str | None) -> set[str]:
-    if category and category in DISCRIMINATIVE_FIELDS:
-        return {f for f in DISCRIMINATIVE_FIELDS[category] if f in specs}
+    if category:
+        if category in DISCRIMINATIVE_FIELDS:
+            return {f for f in DISCRIMINATIVE_FIELDS[category] if f in specs}
+        ont_disc = CATEGORIES.get(category, {}).get("discriminative_fields")
+        if ont_disc:
+            return {f for f in ont_disc if f in specs}
     # Infer from specs if category not supplied
     if "max_torque_hard_nm" in specs or "voltage_v" in specs:
         return {f for f in DISCRIMINATIVE_FIELDS["tools/power_tools"] if f in specs}

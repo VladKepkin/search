@@ -1,0 +1,113 @@
+id: "electronics/cameras"
+extends: "electronics"
+path:
+  - "electronics"
+  - "cameras"
+keywords:
+  - "mirrorless"
+  - "dslr"
+  - "camcorder"
+  - "camera"
+  - "фотоапарат"
+  - "фотоаппарат"
+  - "бездзеркалка"
+  - "видеокамера"
+  - "systemkamera"
+variant_axes:
+  - "color"
+  - "kit"
+discriminative_fields:
+  - "sensor_mp"
+  - "sensor_format"
+  - "lens_mount"
+  - "iso_max"
+
+attributes:
+  - key: "sensor_format"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "sensor format"
+      - "sensor size"
+      - "формат матриці"
+      - "розмір матриці"
+      - "размер матрицы"
+      - "sensorformat"
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "sensor_mp"
+    section: "attributes"
+    kind: "number"
+    unit: "MP"
+    synonyms:
+      - "megapixels"
+      - "effective pixels"
+      - "sensor resolution"
+      - "кількість мегапікселів"
+      - "мегапікселі"
+      - "мегапиксели"
+      - "auflösung sensor"
+    tolerance: 0.02
+    range: [1, 400]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "lens_mount"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "lens mount"
+      - "mount"
+      - "байонет"
+      - "байонета"
+      - "objektivanschluss"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "iso_max"
+    section: "attributes"
+    kind: "number"
+    synonyms:
+      - "max iso"
+      - "iso sensitivity"
+      - "максимальне iso"
+      - "чутливість iso"
+      - "iso"
+    tolerance: 0.0
+    range: [100, 10000000]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "video_resolution"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "video resolution"
+      - "max video"
+      - "запис відео"
+      - "відео"
+      - "videoauflösung"
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "burst_fps"
+    section: "attributes"
+    kind: "number"
+    unit: "fps"
+    synonyms:
+      - "continuous shooting"
+      - "burst rate"
+      - "серійна зйомка"
+      - "серийная съемка"
+      - "serienbildrate"
+    tolerance: 0.05
+    range: [1, 240]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "ibis"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "in-body stabilization"
+      - "ibis"
+      - "image stabilization"
+      - "стабілізація зображення"
+      - "стабилизация изображения"
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]

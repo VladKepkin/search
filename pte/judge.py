@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from .guard import grounded, in_range
@@ -256,6 +257,7 @@ class ConflictJudge:
         *,
         max_calls: int = 5,
         trace: Any = None,
+        on_judged: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> dict[str, ResolvedField]:
         if not self.available() or max_calls <= 0:
             return dict(fields)
@@ -277,14 +279,31 @@ class ConflictJudge:
             calls += 1
             new_rf = await self.adjudicate_field(product_name, spec, rf, by_field.get(key, []))
             out[key] = new_rf
+            reason = new_rf.resolution.judge_reason if new_rf.resolution else None
             if new_rf.status != "conflict":
+                decision = "pick_candidate"
                 _trace_log(
                     trace,
                     f"judge: {key} resolved to {new_rf.value!r} ({new_rf.status}, conf={new_rf.confidence})",
                 )
-            elif new_rf.resolution and new_rf.resolution.judge_reason:
-                _trace_log(
-                    trace,
-                    f"judge: {key} abstained ({new_rf.resolution.judge_reason})",
+            else:
+                decision = "abstain"
+                if reason:
+                    _trace_log(
+                        trace,
+                        f"judge: {key} abstained ({reason})",
+                    )
+            if on_judged is not None:
+                on_judged(
+                    key,
+                    {
+                        "field": key,
+                        "decision": decision,
+                        "chosen_value": new_rf.value if new_rf.status != "conflict" else None,
+                        "status": new_rf.status,
+                        "confidence": new_rf.confidence,
+                        "reason": reason,
+                        "candidates_count": len(rf.candidates),
+                    },
                 )
         return out

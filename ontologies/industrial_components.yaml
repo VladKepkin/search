@@ -1,0 +1,133 @@
+id: "industrial/components"
+extends: "core"
+path:
+  - "industrial"
+  - "components"
+keywords:
+  - "plc"
+  - "6es7"
+  - "simatic"
+  - "contactor"
+  - "bearing"
+  - "multimeter"
+  - "oscilloscope"
+  - "контролер"
+  - "підшипник"
+  - "подшипник"
+  - "мультиметр"
+  - "осцилограф"
+  - "контактор"
+variant_axes:
+  - "color"
+discriminative_fields:
+  - "supply_voltage_v"
+  - "ip_rating"
+  - "operating_temp_max_c"
+  - "dynamic_load_kn"
+
+attributes:
+  - key: "supply_voltage_v"
+    section: "attributes"
+    kind: "number"
+    unit: "V"
+    synonyms:
+      - "supply voltage"
+      - "rated voltage"
+      - "operating voltage"
+      - "напруга живлення"
+      - "напряжение питания"
+      - "versorgungsspannung"
+    tolerance: 0.02
+    range: [1, 10000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "power_consumption_w"
+    section: "attributes"
+    kind: "number"
+    unit: "W"
+    synonyms:
+      - "power loss"
+      - "power consumption"
+      - "rated power"
+      - "споживана потужність"
+      - "verlustleistung"
+    tolerance: 0.05
+    range: [0.01, 100000]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "ip_rating"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "degree of protection"
+      - "ip rating"
+      - "ingress protection"
+      - "ступінь захисту"
+      - "степень защиты"
+      - "schutzart"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "operating_temp_min_c"
+    section: "attributes"
+    kind: "number"
+    unit: "°C"
+    synonyms:
+      - "min operating temperature"
+      - "lower temperature"
+      - "мін робоча температура"
+    tolerance: 0.02
+    range: [-100, 100]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "operating_temp_max_c"
+    section: "attributes"
+    kind: "number"
+    unit: "°C"
+    synonyms:
+      - "max operating temperature"
+      - "upper temperature"
+      - "макс робоча температура"
+    tolerance: 0.02
+    range: [0, 500]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "dynamic_load_kn"
+    section: "attributes"
+    kind: "number"
+    unit: "kN"
+    synonyms:
+      - "dynamic load rating"
+      - "basic dynamic load"
+      - "динамічне навантаження"
+    tolerance: 0.02
+    range: [0.01, 100000]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "bore_diameter_mm"
+    section: "attributes"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "bore diameter"
+      - "inner diameter"
+      - "внутрішній діаметр"
+      - "внутренний диаметр"
+      - "bohrungsdurchmesser"
+    tolerance: 0.01
+    range: [0.5, 5000]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "outer_diameter_mm"
+    section: "attributes"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "outer diameter"
+      - "outside diameter"
+      - "зовнішній діаметр"
+      - "наружный диаметр"
+      - "außendurchmesser"
+    tolerance: 0.01
+    range: [1, 10000]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]

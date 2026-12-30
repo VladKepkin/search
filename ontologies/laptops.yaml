@@ -1,0 +1,173 @@
+id: "electronics/laptops"
+extends: "electronics"
+path:
+  - "electronics"
+  - "laptops"
+keywords:
+  - "laptop"
+  - "notebook"
+  - "ultrabook"
+  - "thinkpad"
+  - "macbook"
+  - "zenbook"
+  - "vivobook"
+  - "elitebook"
+  - "ноутбук"
+  - "ультрабук"
+variant_axes:
+  - "color"
+  - "storage_gb"
+  - "ram_gb"
+  - "region"
+discriminative_fields:
+  - "display_in"
+  - "cpu"
+  - "ram_gb"
+  - "storage_gb"
+  - "battery_wh"
+
+attributes:
+  - key: "display_in"
+    section: "attributes"
+    kind: "number"
+    unit: "in"
+    synonyms:
+      - "display size"
+      - "screen size"
+      - "діагональ екрану"
+      - "діагональ"
+      - "диагональ экрана"
+      - "displaygröße"
+    tolerance: 0.02
+    range: [10, 22]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "resolution"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "resolution"
+      - "screen resolution"
+      - "роздільна здатність"
+      - "разрешение экрана"
+      - "auflösung"
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "panel_type"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "panel type"
+      - "display type"
+      - "тип матриці"
+      - "тип матрицы"
+      - "displaytyp"
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "refresh_rate_hz"
+    section: "attributes"
+    kind: "number"
+    unit: "Hz"
+    synonyms:
+      - "refresh rate"
+      - "частота оновлення"
+      - "частота обновления"
+      - "bildwiederholfrequenz"
+    tolerance: 0.0
+    range: [30, 540]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "cpu"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "processor"
+      - "cpu"
+      - "chip"
+      - "процесор"
+      - "процессор"
+      - "prozessor"
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "gpu"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "graphics"
+      - "gpu"
+      - "video card"
+      - "відеокарта"
+      - "видеокарта"
+      - "grafikkarte"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "ram_gb"
+    section: "attributes"
+    kind: "number"
+    unit: "GB"
+    synonyms:
+      - "ram"
+      - "memory"
+      - "оперативна пам'ять"
+      - "оперативная память"
+      - "arbeitsspeicher"
+    tolerance: 0.0
+    range: [2, 256]
+    variant_specific: true
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "storage_gb"
+    section: "attributes"
+    kind: "number"
+    unit: "GB"
+    synonyms:
+      - "storage"
+      - "ssd"
+      - "ssd capacity"
+      - "накопичувач"
+      - "вбудована пам'ять"
+      - "speicher"
+    tolerance: 0.0
+    range: [32, 16384]
+    variant_specific: true
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "battery_wh"
+    section: "attributes"
+    kind: "number"
+    unit: "Wh"
+    synonyms:
+      - "battery capacity"
+      - "battery"
+      - "ємність акумулятора"
+      - "емкость аккумулятора"
+      - "akkukapazität"
+    tolerance: 0.02
+    range: [10, 150]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "battery Wh"
+      uk: "батарея Вт·год"
+      de: "Akkukapazität"
+  - key: "os"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "operating system"
+      - "os"
+      - "операційна система"
+      - "betriebssystem"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
+  - key: "keyboard_backlight"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "backlit keyboard"
+      - "keyboard backlight"
+      - "підсвічування клавіатури"
+      - "подсветка клавиатуры"
+      - "tastaturbeleuchtung"
+    weight: 0.4
+    expected_in: ["retail", "datasheet"]

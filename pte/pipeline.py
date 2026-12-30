@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from .connectors import WaybackConnector, target_wayback_domains
 from .connectors.base import ConnectorRegistry
+from .events import EventSink, RunTraceBuilder
 from .extract.barcode_image import barcode_image_available, recover_gtins_from_images
 from .extract.llm import LLMExtractor
 from .extract.structured import extract_structured, extract_structured_json, page_kind
@@ -21,16 +23,69 @@ from .gtin import find_gtins
 from .guard import check_identity, cross_field, evidence_grounded, grounded, prefilter_claims
 from .independence import assign_clusters
 from .judge import ConflictJudge
-from .match import entity_match, evaluate_variant_axes, model_presence, variant_field_allowed
-from .models import (TIER_PRIOR, Anchor, Claim, EntityMatch, Identifiers, Lead, Output, Page, QueryHypothesis, QueryVariant, ResolvedField, Resolution,
-                     RunMeta, SourceRef, Tier, Unresolved)
+from .serialize import to_document
+from .match import (
+    canonicalize_variant,
+    entity_match,
+    evaluate_variant_axes,
+    model_presence,
+    variant_field_allowed,
+)
+from .models import (
+    TIER_PRIOR,
+    Anchor,
+    Claim,
+    EntityMatch,
+    Identifiers,
+    Lead,
+    Output,
+    Page,
+    QueryHypothesis,
+    QueryVariant,
+    Resolution,
+    ResolvedField,
+    RunMeta,
+    SourceRef,
+    Tier,
+    Unresolved,
+    now_iso,
+)
 from .normalize import normalize_value
-from .ontology import BRAND_LEXICON, AttrSpec, category_path, map_key, spec_index, synonym_index
+from .ontology import (
+    BRAND_LEXICON,
+    AttrSpec,
+    category_path,
+    infer_extra_spec,
+    is_valid_extra_candidate,
+    map_key,
+    normalize_extra_key,
+    parse_custom_schema,
+    spec_index,
+    synonym_index,
+)
 from .policy import DomainPolicy
 from .query import hole_queries, normalize_model, understand
-from .truth import Ledger, active_canonical_context, is_secondary_context_claim, truth_discovery
+from .storage.base import ProductRecord, PTEStorage, RunRecord, make_canonical_alias, normalize_query_alias
+from .truth import (
+    Ledger,
+    active_canonical_context,
+    is_secondary_context_claim,
+    resolve_field,
+    truth_discovery,
+)
 
-__all__ = ["Budget", "CONTEXT_HINTS", "Pipeline", "TIER_BY_DOMAIN", "Trace", "context_of", "map_key", "resolve", "tier_for"]
+__all__ = [
+    "Budget",
+    "CONTEXT_HINTS",
+    "Pipeline",
+    "PipelineConfig",
+    "TIER_BY_DOMAIN",
+    "Trace",
+    "context_of",
+    "map_key",
+    "resolve",
+    "tier_for",
+]
 
 TIER_BY_DOMAIN: dict[str, str] = {}  # deprecated read-only fallback; use DomainPolicy instead
 
@@ -45,6 +100,19 @@ class Budget:
     llm_min_match: float = 0.7
     llm_sparse_threshold: int = 4
     max_judge_calls: int = 5
+
+
+@dataclass
+class PipelineConfig:
+    mode: str = "standard"
+    budget: Budget | None = None
+    use_pkg: bool = True
+    pkg_ttl_seconds: float = 7 * 86400.0
+    refresh: bool = False
+    collect_extra: bool = True
+    custom_schema: Any = None
+    enable_judge: bool = False
+    on_event: Any = None
 
 
 @dataclass
@@ -78,6 +146,175 @@ def _lookup_ids(ids: Identifiers, brand: str | None, model: str | None = None) -
     return ids.model_copy(update={"other": other})
 
 
+def _parse_iso_ts(ts: str | None) -> float | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _canonical_req_axes(variant_tokens: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for tok in variant_tokens:
+        if "=" not in tok:
+            continue
+        k, v = tok.split("=", 1)
+        nk = k.strip().lower()
+        nv = v.strip()
+        if not nk or not nv:
+            continue
+        canon = canonicalize_variant(nk, nv)
+        out[nk] = canon if canon is not None else nv.lower()
+    return out
+
+
+def _has_all_custom_fields(out: Output, custom_specs: list[AttrSpec]) -> bool:
+    if not custom_specs:
+        return True
+    present = set(out.core.keys()) | set(out.attributes.keys()) | set(out.extra.keys())
+    return all(s.key in present for s in custom_specs)
+
+
+def _count_statuses(out: Output) -> tuple[int, int, int]:
+    verified = conflict = unknown = 0
+    for rf in (*out.core.values(), *out.attributes.values()):
+        if rf.status == "verified":
+            verified += 1
+        elif rf.status == "conflict":
+            conflict += 1
+        elif rf.status == "unknown":
+            unknown += 1
+    return verified, conflict, unknown
+
+
+def _make_run_record(
+    out: Output,
+    query: str,
+    product_id: str | None,
+    trace_dict: dict[str, Any],
+) -> RunRecord:
+    verified, conflict, unknown = _count_statuses(out)
+    return RunRecord(
+        run_id=out.meta.run_id,
+        product_id=product_id,
+        query=query,
+        mode=out.meta.mode,
+        duration_ms=out.meta.duration_ms,
+        cost_usd=out.meta.cost_usd,
+        verified_count=verified,
+        conflict_count=conflict,
+        unknown_count=unknown,
+        doc_json=json.dumps(to_document(out), ensure_ascii=False),
+        trace_json=json.dumps(trace_dict, ensure_ascii=False, default=str),
+        created_at=out.meta.generated_at,
+    )
+
+
+def _build_aliases(
+    out: Output,
+    h: QueryHypothesis,
+    canonical_key: str | None,
+) -> list[tuple[str, str]]:
+    aliases: list[tuple[str, str]] = []
+    ident = out.identity
+    gtins_rf = ident.get("gtins")
+    gtins_val = gtins_rf.get("value") if isinstance(gtins_rf, dict) else getattr(gtins_rf, "value", None)
+    for g in (gtins_val or ()) if isinstance(gtins_val, (list, tuple)) else ():
+        if g:
+            aliases.append((str(g).strip(), "gtin"))
+    for g in h.identifiers.gtins:
+        if g:
+            aliases.append((str(g).strip(), "gtin"))
+    mpn_rf = ident.get("mpn")
+    mpn_val = mpn_rf.get("value") if isinstance(mpn_rf, dict) else getattr(mpn_rf, "value", None)
+    if isinstance(mpn_val, str) and mpn_val.strip():
+        aliases.append((mpn_val.strip().lower(), "mpn"))
+    if canonical_key:
+        aliases.append((canonical_key, "canonical"))
+    qnorm = normalize_query_alias(h.raw)
+    if qnorm:
+        aliases.append((qnorm, "query"))
+    seen: set[tuple[str, str]] = set()
+    uniq: list[tuple[str, str]] = []
+    for k, t in aliases:
+        if (k, t) not in seen:
+            seen.add((k, t))
+            uniq.append((k, t))
+    return uniq
+
+
+def _anchor_from_identity(ident: dict[str, Any], h: QueryHypothesis) -> Anchor:
+    def _field_val(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            return obj.get("value")
+        return getattr(obj, "value", None)
+
+    def _field_urls(obj: Any) -> list[str]:
+        srcs = obj.get("sources") if isinstance(obj, dict) else getattr(obj, "sources", None)
+        if not srcs:
+            return []
+        urls: list[str] = []
+        for s in srcs:
+            u = s.get("url") if isinstance(s, dict) else getattr(s, "url", None)
+            if u and u not in urls:
+                urls.append(str(u))
+        return urls
+
+    brand = _field_val(ident.get("brand")) or h.brand
+    model = _field_val(ident.get("model")) or h.model
+    model_norm = ident.get("model_normalized") or h.model_normalized
+    gtins_raw = _field_val(ident.get("gtins"))
+    gtins = [str(g) for g in gtins_raw] if isinstance(gtins_raw, (list, tuple)) else list(h.identifiers.gtins)
+    mpn_raw = _field_val(ident.get("mpn"))
+    mpn = str(mpn_raw) if isinstance(mpn_raw, str) and mpn_raw.strip() else h.identifiers.mpn
+    axes: dict[str, str] = {}
+    var_obj = ident.get("variant")
+    raw_axes = var_obj.get("axes") if isinstance(var_obj, dict) else None
+    if isinstance(raw_axes, dict):
+        for ak, av in raw_axes.items():
+            val = _field_val(av)
+            if val is not None:
+                axes[str(ak)] = str(val)
+    if not axes:
+        axes = _canonical_req_axes(h.variant_tokens)
+    supporting_urls: list[str] = []
+    for k in ("brand", "model", "mpn", "gtins"):
+        for u in _field_urls(ident.get(k)):
+            if u not in supporting_urls:
+                supporting_urls.append(u)
+    cat_path = ident.get("category_path")
+    if isinstance(cat_path, list) and cat_path:
+        cat = "/".join(str(p) for p in cat_path) if cat_path != ["generic"] else "generic"
+    else:
+        cat = h.category
+    return Anchor(
+        brand=str(brand) if brand else None,
+        model=str(model) if model else None,
+        model_normalized=str(model_norm) if model_norm else None,
+        identifiers=Identifiers(gtins=gtins, mpn=mpn),
+        category=cat,
+        variant_axes=axes,
+        canonical_name=str(ident.get("canonical_name") or " ".join(x for x in [brand, model] if x)),
+        confidence=float(ident.get("confidence") or 0.7),
+        supporting_urls=supporting_urls,
+        langs=["en"] + [l for l in ("de", "uk") if any(v.lang == l for v in h.variants)],
+    )
+
+
+def _reject_reason_from_match(m: EntityMatch) -> str:
+    low_reason = (m.reason or "").lower()
+    if "only sibling model present" in low_reason:
+        return "sibling"
+    if any(v in ("conflict_head", "conflict_body") for v in m.axes_verdict.values()):
+        return "variant_mismatch"
+    return "low_match"
+
+
 _ALL_BRAND_DOMAINS: frozenset[str] = frozenset(
     d.strip().lower().removeprefix("www.")
     for info in BRAND_LEXICON.values()
@@ -86,23 +323,39 @@ _ALL_BRAND_DOMAINS: frozenset[str] = frozenset(
 
 
 class Pipeline:
-    def __init__(self, registry: ConnectorRegistry, fetcher: Fetcher, ledger: Ledger | None = None, llm: LLMExtractor | None = None,
-                 budget: Budget | None = None, on_event: Callable[[str, Any], None] | None = None,
-                 policy: DomainPolicy | None = None,
-                 *, judge: ConflictJudge | None = None, enable_judge: bool = False):
+    def __init__(
+        self,
+        registry: ConnectorRegistry,
+        fetcher: Fetcher,
+        ledger: Ledger | None = None,
+        llm: LLMExtractor | None = None,
+        budget: Budget | None = None,
+        on_event: Callable[..., Any] | None = None,
+        policy: DomainPolicy | None = None,
+        *,
+        judge: ConflictJudge | None = None,
+        enable_judge: bool = False,
+        storage: PTEStorage | None = None,
+        config: PipelineConfig | None = None,
+        ontology: Any = None,
+    ):
         self.registry, self.fetcher = registry, fetcher
         self.ledger = ledger or Ledger()
         self.llm = llm or LLMExtractor()
-        self.budget = budget or Budget()
-        self.on_event = on_event or (lambda kind, data: None)
+        self.storage = storage
+        self.ontology = ontology
+        self.config = config or PipelineConfig()
+        self.budget = budget or self.config.budget or Budget()
+        eff_on_event = on_event if on_event is not None else self.config.on_event
+        self.on_event = eff_on_event or (lambda kind, data: None)
         if policy is not None:
             self.policy = policy
         elif TIER_BY_DOMAIN:
             self.policy = DomainPolicy.default().with_overrides(tiers=TIER_BY_DOMAIN)
         else:
             self.policy = DomainPolicy.default()
-        self.enable_judge = enable_judge or (judge is not None)
-        self.judge = judge if judge is not None else (ConflictJudge(self.llm) if enable_judge else None)
+        self.enable_judge = enable_judge or self.config.enable_judge or (judge is not None)
+        self.judge = judge if judge is not None else (ConflictJudge(self.llm) if self.enable_judge else None)
 
     def _structured_for(self, page: Page, cache: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
         if page.raw_json is not None:
@@ -121,15 +374,116 @@ class Pipeline:
             cache[page.snapshot] = st
         return st
 
+    async def _emit_queries(
+        self,
+        sink: EventSink,
+        trace_builder: RunTraceBuilder,
+        queries: list[QueryVariant],
+        *,
+        round_num: int,
+        stage: str,
+        template_stats: dict[tuple[str, str], list[int]] | None = None,
+        category: str = "generic",
+    ) -> None:
+        for q in queries:
+            trace_builder.record_query(
+                q.text,
+                purpose=q.purpose,
+                lang=q.lang,
+                template_id=q.template_id,
+                target_field=q.target_field,
+                round_num=round_num,
+            )
+            if template_stats is not None and q.template_id:
+                template_stats.setdefault((q.template_id, category), [0, 0])[1] += 1
+            await sink.emit(
+                "query_dispatched",
+                {
+                    "query": q.text,
+                    "purpose": q.purpose,
+                    "lang": q.lang,
+                    "template_id": q.template_id,
+                    "target_field": q.target_field,
+                    "round": round_num,
+                },
+                stage=stage,
+            )
+
+    async def _fetch_pages(
+        self,
+        urls: list[str],
+        sink: EventSink,
+        trace_builder: RunTraceBuilder,
+        *,
+        stage: str,
+        bypass_cache: bool = False,
+        lead_hints: dict[str, str | None] | None = None,
+    ) -> list[Page]:
+        if not urls:
+            return []
+        pending_rejected: list[tuple[str, str, str, int]] = []
+
+        def _on_rejected(url: str, reason: str, detail: str, status_code: int) -> None:
+            pending_rejected.append((url, reason, detail, status_code))
+
+        pages = await self.fetcher.fetch_many(urls, bypass_cache=bypass_cache, on_rejected=_on_rejected)
+        for url, reason, detail, status_code in pending_rejected:
+            trace_builder.record_rejected(url, reason, detail, status_code=status_code)
+            await sink.emit(
+                "page_rejected",
+                {"url": url, "reason": reason, "detail": detail, "status_code": status_code},
+                stage=stage,
+            )
+        for p in pages:
+            hint = lead_hints.get(normalize_url(p.url)) if lead_hints else None
+            tier = self.policy.tier_for(p, hint)
+            trace_builder.record_fetched(
+                p.url,
+                domain=p.domain,
+                tier=tier,
+                status=p.status,
+                mime=p.mime,
+                from_cache=p.from_cache,
+            )
+            await sink.emit(
+                "page_fetched",
+                {
+                    "url": p.url,
+                    "domain": p.domain,
+                    "tier": tier,
+                    "status": p.status,
+                    "mime": p.mime,
+                    "from_cache": p.from_cache,
+                },
+                stage=stage,
+            )
+        return pages
+
     # ---------- R1 ----------
-    async def anchor(self, h: QueryHypothesis, trace: Trace, *,
-                     structured_cache: dict[str, dict[str, Any]] | None = None) -> tuple[Anchor, list[Page]]:
+    async def anchor(
+        self,
+        h: QueryHypothesis,
+        trace: Trace,
+        *,
+        structured_cache: dict[str, dict[str, Any]] | None = None,
+        sink: EventSink | None = None,
+        trace_builder: RunTraceBuilder | None = None,
+    ) -> tuple[Anchor, list[Page]]:
         queries = [v for v in h.variants if v.purpose == "anchor"][:6]
         lookup_ids = _lookup_ids(h.identifiers, h.brand, h.model)
+        if sink is not None and trace_builder is not None:
+            await self._emit_queries(sink, trace_builder, queries, round_num=0, stage="anchor", category=h.category)
         leads = await self.registry.search_all(queries) + await self.registry.lookup_all(lookup_ids)
         for q in queries:
             trace.search_log["_anchor"].append(q.text)
-        pages = await self.fetcher.fetch_many([l.url for l in leads][: self.budget.max_pages // 2])
+        anchor_urls = [l.url for l in leads][: self.budget.max_pages // 2]
+        if sink is not None and trace_builder is not None:
+            lead_hints_local = {normalize_url(l.url): l.tier_hint for l in leads}
+            pages = await self._fetch_pages(
+                anchor_urls, sink, trace_builder, stage="anchor", lead_hints=lead_hints_local
+            )
+        else:
+            pages = await self.fetcher.fetch_many(anchor_urls)
         if (
             not self.fetcher.offline
             and len(pages) < 2
@@ -148,9 +502,13 @@ class Pipeline:
                 wb_urls = [l.url for l in wb_leads if normalize_url(l.url) not in seen_urls]
                 if wb_urls:
                     leads = leads + wb_leads
-                    pages = pages + await self.fetcher.fetch_many(wb_urls[: max(1, self.budget.max_pages // 4)])
+                    wb_slice = wb_urls[: max(1, self.budget.max_pages // 4)]
+                    if sink is not None and trace_builder is not None:
+                        pages = pages + await self._fetch_pages(wb_slice, sink, trace_builder, stage="anchor")
+                    else:
+                        pages = pages + await self.fetcher.fetch_many(wb_slice)
         hints = {normalize_url(l.url): l.tier_hint for l in leads}
-        axes = {t.split("=")[0]: t.split("=", 1)[1] for t in h.variant_tokens}
+        axes = _canonical_req_axes(h.variant_tokens)
         tn = h.model_normalized or ""
         cands = []
         for p in pages:
@@ -189,11 +547,9 @@ class Pipeline:
             key_ids[key].mpn = key_ids[key].mpn or ids.mpn
             support[key].append(p.url)
             score_sum[key] += score
-        # merge MODEL cluster into the identifier cluster it co-occurs with (pages carrying both)
         ranked = sorted(score_sum.items(), key=lambda kv: -kv[1])
-        best_key, best_score = (ranked[0] if ranked else (None, 0.0))
+        best_key, _best_score = (ranked[0] if ranked else (None, 0.0))
         ids = key_ids.get(best_key, Identifiers()) if best_key else Identifiers()
-        # absorb gtins/mpn seen on any exact-model page without variant conflict
         for p, pids, title, score, tier, has_var_conflict in cands:
             if score >= 0.5 and not has_var_conflict:
                 ids.gtins = sorted(set(ids.gtins) | set(pids.gtins))
@@ -202,13 +558,22 @@ class Pipeline:
             if g not in ids.gtins:
                 ids.gtins.append(g)
         conf = min(0.99, 0.4 + 0.15 * len(support.get(best_key, []))) if best_key and not best_key.startswith("OTHER") else 0.2
-        anchor = Anchor(brand=h.brand, model=h.model, model_normalized=h.model_normalized, identifiers=ids, category=h.category, variant_axes=axes,
-                        canonical_name=" ".join(x for x in [h.brand, h.model] if x), confidence=round(conf, 3),
-                        supporting_urls=support.get(best_key, []),
-                        alternatives=[{"key": k, "score": round(s, 2), "urls": support[k][:3]} for k, s in ranked[1:4] if not k.startswith("OTHER")],
-                        langs=["en"] + [l for l in ("de", "uk") if any(v.lang == l for v in h.variants)])
+        anchor = Anchor(
+            brand=h.brand,
+            model=h.model,
+            model_normalized=h.model_normalized,
+            identifiers=ids,
+            category=h.category,
+            variant_axes=axes,
+            canonical_name=" ".join(x for x in [h.brand, h.model] if x),
+            confidence=round(conf, 3),
+            supporting_urls=support.get(best_key, []),
+            alternatives=[{"key": k, "score": round(s, 2), "urls": support[k][:3]} for k, s in ranked[1:4] if not k.startswith("OTHER")],
+            langs=["en"] + [l for l in ("de", "uk") if any(v.lang == l for v in h.variants)],
+        )
         trace.log(f"anchor: {anchor.canonical_name} ids={ids.model_dump()} conf={conf:.2f} support={len(anchor.supporting_urls)}")
-        self.on_event("anchor_found", anchor.model_dump())
+        if sink is None:
+            self.on_event("anchor_found", anchor.model_dump())
         return anchor, pages
 
     @staticmethod
@@ -217,17 +582,29 @@ class Pipeline:
         return any(t and t.lower() in low_text for t in terms)
 
     # ---------- R2 ----------
-    async def harvest(self, anchor: Anchor, pages: list[Page], hints: dict[str, str | None], trace: Trace, *,
-                      needed_fields: set[str] | None = None,
-                      llm_calls_left: list[int] | None = None,
-                      structured_cache: dict[str, dict[str, Any]] | None = None,
-                      page_matches_out: dict[str, EntityMatch] | None = None,
-                      page_tiers_out: dict[str, Tier] | None = None,
-                      page_kinds_out: dict[str, str] | None = None,
-                      llm_urls_out: set[str] | None = None,
-                      sibling_pages_out: list[Page] | None = None) -> tuple[list[Claim], list[dict], list[dict]]:
-        specs = spec_index(anchor.category)
-        syn = synonym_index(anchor.category)
+    async def harvest(
+        self,
+        anchor: Anchor,
+        pages: list[Page],
+        hints: dict[str, str | None],
+        trace: Trace,
+        *,
+        needed_fields: set[str] | None = None,
+        llm_calls_left: list[int] | None = None,
+        structured_cache: dict[str, dict[str, Any]] | None = None,
+        page_matches_out: dict[str, EntityMatch] | None = None,
+        page_tiers_out: dict[str, Tier] | None = None,
+        page_kinds_out: dict[str, str] | None = None,
+        llm_urls_out: set[str] | None = None,
+        sibling_pages_out: list[Page] | None = None,
+        custom_specs: list[AttrSpec] | None = None,
+        extra_claims_out: list[Claim] | None = None,
+        extra_raw_keys_out: dict[str, str] | None = None,
+        sink: EventSink | None = None,
+        trace_builder: RunTraceBuilder | None = None,
+    ) -> tuple[list[Claim], list[dict], list[dict]]:
+        specs = spec_index(anchor.category, extra_specs=custom_specs)
+        syn = synonym_index(anchor.category, extra_specs=custom_specs)
         claims: list[Claim] = []
         offers, images = [], []
         ordered = sorted(
@@ -251,13 +628,21 @@ class Pipeline:
             if m.score < 0.5:
                 if sibling_pages_out is not None and "only sibling model present" in m.reason:
                     sibling_pages_out.append(p)
+                if sink is not None and trace_builder is not None:
+                    rj = _reject_reason_from_match(m)
+                    trace_builder.record_rejected(p.url, rj, m.reason, score=m.score)
+                    await sink.emit(
+                        "page_rejected",
+                        {"url": p.url, "reason": rj, "detail": m.reason, "score": m.score},
+                        stage="harvest",
+                    )
                 continue
             has_var_conflict = any(v in ("conflict_head", "conflict_body") for v in m.axes_verdict.values())
             if not has_var_conflict:
                 for o in st["offers"]:
                     offers.append({**o, "url": p.url, "seller": o.get("seller") or p.domain, "as_of": p.fetched_at})
             images += [{"url": u, "source": p.domain, "entity_match": m.score} for u in st["images"][:3]]
-            raw_pairs: list[tuple[str, str, str, float, str, str | None]] = []  # key, raw, span, conf, extractor, explicit_ctx
+            raw_pairs: list[tuple[str, str, str, float, str, str | None]] = []
             st_ext = st.get("extractor") or "jsonld"
             for k, v in st["raw_fields"].items():
                 for k2, v2, span2, ctx2 in expand_kv_pair(k, v, f"{k}: {v}"):
@@ -314,6 +699,35 @@ class Pipeline:
             for key, raw, span, conf, ext, explicit_ctx in raw_pairs:
                 spec = specs.get(key) or map_key(key, syn)
                 if spec is None:
+                    if (
+                        extra_claims_out is not None
+                        and self.config.collect_extra
+                        and is_valid_extra_candidate(key, raw, span, extractor=ext, page_kind=kind, tier=tier)
+                    ):
+                        norm_key = normalize_extra_key(key)
+                        if norm_key and norm_key not in specs:
+                            extra_claims_out.append(
+                                Claim(
+                                    field=norm_key,
+                                    value=raw.strip(),
+                                    unit=None,
+                                    raw=raw,
+                                    span=span,
+                                    context=explicit_ctx,
+                                    url=p.url,
+                                    domain=p.domain,
+                                    tier=tier,
+                                    extractor=ext,
+                                    extractor_confidence=conf,
+                                    entity_match=m.score,
+                                    variant_ok=m.variant_ok,
+                                    snapshot=p.snapshot,
+                                    fetched_at=p.fetched_at,
+                                    page_specificity=spec_w,
+                                )
+                            )
+                            if extra_raw_keys_out is not None:
+                                extra_raw_keys_out.setdefault(norm_key, key.strip())
                     continue
                 nv = normalize_value(raw, spec)
                 if nv is None:
@@ -324,10 +738,59 @@ class Pipeline:
                     continue
                 if spec.variant_specific and not variant_field_allowed(spec.key, m, anchor):
                     continue
-                claims.append(Claim(field=spec.key, value=value, unit=unit, raw=raw, span=span, context=ctx, url=p.url, domain=p.domain,
-                                    tier=tier, extractor=ext, extractor_confidence=conf, entity_match=m.score, variant_ok=m.variant_ok,
-                                    snapshot=p.snapshot, fetched_at=p.fetched_at, page_specificity=spec_w))
+                claims.append(
+                    Claim(
+                        field=spec.key,
+                        value=value,
+                        unit=unit,
+                        raw=raw,
+                        span=span,
+                        context=ctx,
+                        url=p.url,
+                        domain=p.domain,
+                        tier=tier,
+                        extractor=ext,
+                        extractor_confidence=conf,
+                        entity_match=m.score,
+                        variant_ok=m.variant_ok,
+                        snapshot=p.snapshot,
+                        fetched_at=p.fetched_at,
+                        page_specificity=spec_w,
+                    )
+                )
         return claims, offers, images
+
+    # ---------- extra resolution ----------
+    def _resolve_extra(
+        self,
+        extra_claims: list[Claim],
+        penalized_urls: set[str],
+        category: str,
+        source_w: dict[str, float],
+    ) -> dict[str, ResolvedField]:
+        if not extra_claims or not self.config.collect_extra:
+            return {}
+        by_key: dict[str, list[Claim]] = defaultdict(list)
+        for c in extra_claims:
+            if c.url in penalized_urls:
+                continue
+            by_key[c.field].append(c)
+        resolved: dict[str, ResolvedField] = {}
+        for ekey, ecs in sorted(by_key.items()):
+            spec = infer_extra_spec(ekey, [c.raw for c in ecs])
+            norm_ecs: list[Claim] = []
+            for c in ecs:
+                nv = normalize_value(c.raw, spec)
+                if nv is None:
+                    continue
+                val, unit = nv
+                norm_ecs.append(c.model_copy(update={"value": val, "unit": unit}))
+            if not norm_ecs:
+                continue
+            rf = resolve_field(spec, norm_ecs, self.ledger, category, source_w)
+            if rf.status != "unknown":
+                resolved[ekey] = rf
+        return resolved
 
     # ---------- R3 ----------
     def holes(self, fields: dict[str, ResolvedField], specs: dict[str, AttrSpec]) -> list[AttrSpec]:
@@ -357,14 +820,15 @@ class Pipeline:
         cost_t0: float,
         *,
         run_id: str | None = None,
+        extra: dict[str, ResolvedField] | None = None,
     ) -> Output:
         rid = run_id or ("run_" + uuid.uuid4().hex[:12])
         warnings = cross_field(fields, trace.events, claims=claims)
         identity = self._identity(anchor, pages, lead_hints, trace)
         warnings += check_identity(identity, trace.events)
         warnings += [f"connector {c} failed" for c in sorted(self.registry.failed)]
-        core = {k: v for k, v in fields.items() if specs[k].section == "core"}
-        attrs = {k: v for k, v in fields.items() if specs[k].section == "attributes"}
+        core = {k: v for k, v in fields.items() if k in specs and specs[k].section == "core"}
+        attrs = {k: v for k, v in fields.items() if k in specs and specs[k].section == "attributes"}
         for key, spec in specs.items():
             if key not in fields:
                 (core if spec.section == "core" else attrs)[key] = ResolvedField(status="unknown")
@@ -372,8 +836,15 @@ class Pipeline:
         for key, rf in {**core, **attrs}.items():
             if rf.status in ("unknown", "conflict"):
                 reason = ("no claims after %d round(s)" % rounds) if rf.status == "unknown" else self._conflict_reason(rf)
-                unresolved.append(Unresolved(field=f"{specs[key].section}.{key}", status=rf.status, reason=reason, candidates=rf.candidates,
-                                             search_log=trace.search_log.get(key, [])))
+                unresolved.append(
+                    Unresolved(
+                        field=f"{specs[key].section}.{key}",
+                        status=rf.status,
+                        reason=reason,
+                        candidates=rf.candidates,
+                        search_log=trace.search_log.get(key, []),
+                    )
+                )
         meta = RunMeta(
             run_id=rid,
             mode=mode,
@@ -388,9 +859,16 @@ class Pipeline:
             identity=identity,
             core=core,
             attributes=attrs,
-            extra={},
-            media={"images": images[:10], "documents": [
-                {"url": p.url, "kind": "datasheet", "snapshot": p.snapshot} for p in pages if p.mime == "application/pdf"], "videos": []},
+            extra=dict(extra) if extra else {},
+            media={
+                "images": images[:10],
+                "documents": [
+                    {"url": p.url, "kind": "datasheet", "snapshot": p.snapshot}
+                    for p in pages
+                    if p.mime == "application/pdf"
+                ],
+                "videos": [],
+            },
             offers=offers,
             relations={"variants": [], "accessories": [], "compatible_with": [], "replaces": [], "replaced_by": []},
             unresolved=unresolved,
@@ -400,8 +878,122 @@ class Pipeline:
         out.__dict__["_trace"] = trace.events
         return out
 
+    # ---------- persistence helper ----------
+    async def _persist_after_run(
+        self,
+        out: Output,
+        h: QueryHypothesis,
+        trace_dict: dict[str, Any],
+        extra_fields: dict[str, ResolvedField],
+        extra_raw_keys: dict[str, str],
+        template_stats: dict[tuple[str, str], list[int]],
+        *,
+        existing_product_id: str | None = None,
+    ) -> str | None:
+        if self.storage is None:
+            return existing_product_id
+        product_id = existing_product_id
+        ident = out.identity
+        if ident.get("status") == "resolved":
+            brand_rf = ident.get("brand")
+            brand_val = brand_rf.get("value") if isinstance(brand_rf, dict) else getattr(brand_rf, "value", None)
+            model_rf = ident.get("model")
+            model_val = model_rf.get("value") if isinstance(model_rf, dict) else getattr(model_rf, "value", None)
+            model_norm = ident.get("model_normalized") or h.model_normalized
+            mpn_rf = ident.get("mpn")
+            mpn_val = mpn_rf.get("value") if isinstance(mpn_rf, dict) else getattr(mpn_rf, "value", None)
+            gtins_rf = ident.get("gtins")
+            gtins_val = gtins_rf.get("value") if isinstance(gtins_rf, dict) else getattr(gtins_rf, "value", None)
+            gtins = tuple(str(g) for g in gtins_val) if isinstance(gtins_val, (list, tuple)) else tuple(h.identifiers.gtins)
+            axes: dict[str, str] = {}
+            var_obj = ident.get("variant")
+            if isinstance(var_obj, dict) and isinstance(var_obj.get("axes"), dict):
+                for ak, av in var_obj["axes"].items():
+                    val = av.get("value") if isinstance(av, dict) else getattr(av, "value", None)
+                    if val is not None:
+                        axes[str(ak)] = str(val)
+            ckey = make_canonical_alias(brand_val, model_norm, axes)
+            pid = existing_product_id or ("prod_" + uuid.uuid4().hex[:12])
+            rec = ProductRecord(
+                product_id=pid,
+                canonical_key=ckey,
+                canonical_name=str(ident.get("canonical_name") or ""),
+                brand=str(brand_val) if brand_val else None,
+                model=str(model_val) if model_val else None,
+                model_normalized=str(model_norm) if model_norm else None,
+                category=h.category,
+                gtins=gtins,
+                mpn=str(mpn_val) if mpn_val else None,
+                variant_axes=axes,
+                created_at=out.meta.generated_at,
+                updated_at=out.meta.generated_at,
+            )
+            aliases = _build_aliases(out, h, ckey)
+            saved = await asyncio.to_thread(self.storage.upsert_product, rec, aliases)
+            product_id = saved.product_id
+
+        run_rec = _make_run_record(out, h.raw, product_id, trace_dict)
+        await asyncio.to_thread(self.storage.save_run, run_rec)
+
+        deltas = self.ledger.pop_deltas()
+        if deltas:
+            await asyncio.to_thread(self.storage.merge_ledger_deltas, deltas)
+
+        if template_stats:
+            rows = [(tid, cat, hv[0], hv[1]) for (tid, cat), hv in template_stats.items()]
+            await asyncio.to_thread(self.storage.update_query_template_stats, rows)
+
+        if extra_fields:
+            ts = out.meta.generated_at
+            ek_rows = [
+                (
+                    h.category,
+                    extra_raw_keys.get(ekey, ekey),
+                    ekey,
+                    rf.raw[0] if rf.raw else rf.value,
+                    ts,
+                )
+                for ekey, rf in extra_fields.items()
+            ]
+            await asyncio.to_thread(self.storage.record_extra_keys, ek_rows)
+
+        return product_id
+
+    async def _find_pkg_entry(
+        self,
+        h: QueryHypothesis,
+        req_axes: dict[str, str],
+    ) -> tuple[ProductRecord, RunRecord] | None:
+        if self.storage is None:
+            return None
+        ckey = make_canonical_alias(h.brand, h.model_normalized, req_axes)
+        rec = await asyncio.to_thread(
+            self.storage.find_product,
+            gtins=h.identifiers.gtins,
+            mpn=h.identifiers.mpn,
+            query=h.raw,
+            canonical_key=ckey,
+            required_variant_axes=req_axes,
+        )
+        if rec is None:
+            return None
+        runs = await asyncio.to_thread(self.storage.list_runs, product_id=rec.product_id, limit=1)
+        if not runs:
+            return None
+        return rec, runs[0]
+
     # ---------- run ----------
-    async def run_with_state(self, name: str, hints: dict | None = None, mode: str = "standard") -> tuple[Output, dict[str, Any]]:
+    async def run_with_state(
+        self,
+        name: str,
+        hints: dict | None = None,
+        mode: str = "standard",
+        *,
+        use_pkg: bool | None = None,
+        refresh: bool | None = None,
+        schema: Any = None,
+        on_event: Any = None,
+    ) -> tuple[Output, dict[str, Any]]:
         t0 = time.monotonic()
         cost_t0 = self.llm.usage.cost_usd
         llm_calls_left = [self.budget.max_llm_calls]
@@ -412,28 +1004,302 @@ class Pipeline:
         llm_extracted_urls: set[str] = set()
         sibling_pages: list[Page] = []
         raw_valid_claims: list[Claim] = []
+        extra_claims: list[Claim] = []
+        extra_raw_keys: dict[str, str] = {}
         penalized_urls: set[str] = set()
         logged_neg_urls: set[str] = set()
+        template_stats: dict[tuple[str, str], list[int]] = {}
         trace = Trace()
         run_id = "run_" + uuid.uuid4().hex[:12]
+
+        eff_refresh = self.config.refresh if refresh is None else refresh
+        eff_mode = "refresh" if eff_refresh else mode
+        eff_use_pkg = self.config.use_pkg if use_pkg is None else use_pkg
+        eff_schema = self.config.custom_schema if schema is None else schema
+        eff_cb = on_event if on_event is not None else self.on_event
+        sink = EventSink(run_id, eff_cb)
+        trace_builder = RunTraceBuilder(run_id, name, mode=eff_mode)
+
         try:
+            await sink.emit("run_started", {"query": name, "mode": eff_mode, "run_id": run_id}, stage="understand")
+            await sink.emit("stage_changed", {"stage": "understand"}, stage="understand")
+
             h = understand(name, hints)
+            trace_builder.category = h.category
             trace.log(f"understand: brand={h.brand} model={h.model} category={h.category} variant={h.variant_tokens}")
-            specs = spec_index(h.category)
-            syn = synonym_index(h.category)
-            anchor, pages = await self.anchor(h, trace, structured_cache=st_cache)
-            lead_hints: dict[str, str | None] = {}
-            # harvest leads: anchor pages + harvest queries + id lookups
+
+            custom_specs = parse_custom_schema(eff_schema)
+            specs = spec_index(h.category, extra_specs=custom_specs)
+            syn = synonym_index(h.category, extra_specs=custom_specs)
+            req_axes = _canonical_req_axes(h.variant_tokens)
+
+            # PKG-first lookup
+            pkg_entry: tuple[ProductRecord, RunRecord] | None = None
+            if self.storage is not None and eff_use_pkg and eff_mode != "refresh":
+                pkg_entry = await self._find_pkg_entry(h, req_axes)
+                if pkg_entry is not None:
+                    rec, latest_run = pkg_entry
+                    ts = _parse_iso_ts(latest_run.created_at or rec.updated_at)
+                    fresh = ts is not None and (time.time() - ts) <= self.config.pkg_ttl_seconds
+                    if fresh:
+                        try:
+                            cached_out = Output.model_validate_json(latest_run.doc_json)
+                        except Exception:
+                            cached_out = None
+                        if cached_out is not None and _has_all_custom_fields(cached_out, custom_specs):
+                            trace_builder.served_from_pkg = True
+                            trace_builder.pkg_product_id = rec.product_id
+                            await sink.emit(
+                                "pkg_hit",
+                                {
+                                    "served_from_cache": True,
+                                    "product_id": rec.product_id,
+                                    "cached_run_id": latest_run.run_id,
+                                },
+                                stage="understand",
+                            )
+                            cached_out.meta.run_id = run_id
+                            cached_out.meta.mode = eff_mode
+                            cached_out.meta.rounds = 0
+                            cached_out.meta.pages_fetched = 0
+                            cached_out.meta.cost_usd = 0.0
+                            cached_out.meta.duration_ms = int((time.monotonic() - t0) * 1000)
+                            cached_out.meta.generated_at = now_iso()
+                            warn_msg = f"pkg_cache_hit: product_id={rec.product_id} cached_run_id={latest_run.run_id}"
+                            cached_out.warnings.append(warn_msg)
+                            cached_out.__dict__["_trace"] = [f"pkg_cache_hit: product_id={rec.product_id}"]
+                            run_trace = trace_builder.build()
+                            cached_out.__dict__["_run_trace"] = run_trace
+                            await asyncio.to_thread(
+                                self.storage.save_run,
+                                _make_run_record(cached_out, h.raw, rec.product_id, run_trace),
+                            )
+                            await sink.emit(
+                                "run_completed",
+                                {
+                                    "run_id": run_id,
+                                    "mode": eff_mode,
+                                    "served_from_pkg": True,
+                                    "product_id": rec.product_id,
+                                    "duration_ms": cached_out.meta.duration_ms,
+                                },
+                                stage="done",
+                            )
+                            state: dict[str, Any] = {
+                                "hypothesis": h,
+                                "anchor": _anchor_from_identity(cached_out.identity, h),
+                                "specs": specs,
+                                "pages": [],
+                                "claims": [],
+                                "fields": {**cached_out.core, **cached_out.attributes},
+                                "warnings": list(cached_out.warnings),
+                                "unresolved": list(cached_out.unresolved),
+                                "offers": list(cached_out.offers),
+                                "images": list(cached_out.media.get("images", [])),
+                                "trace": trace,
+                                "run_trace": run_trace,
+                                "rounds": 0,
+                                "lead_hints": {},
+                                "structured_cache": st_cache,
+                                "page_matches": page_matches,
+                                "page_tiers": page_tiers,
+                                "page_kinds": page_kinds,
+                                "llm_extracted_urls": llm_extracted_urls,
+                                "mode": eff_mode,
+                                "served_from_pkg": True,
+                                "pkg_product_id": rec.product_id,
+                            }
+                            return cached_out, state
+
+            # Load persisted ledger entries before truth_discovery
+            if self.storage is not None:
+                ledger_rows = await asyncio.to_thread(self.storage.load_ledger, h.category)
+                if ledger_rows:
+                    self.ledger.load_entries(ledger_rows)
+
+            # Refresh mode with existing PKG entry
+            if eff_mode == "refresh" and self.storage is not None:
+                pkg_refresh = await self._find_pkg_entry(h, req_axes)
+                if pkg_refresh is not None:
+                    rec, latest_run = pkg_refresh
+                    prev_out = None
+                    try:
+                        prev_out = Output.model_validate_json(latest_run.doc_json)
+                    except Exception:
+                        prev_out = None
+                    if prev_out is not None:
+                        trace_builder.pkg_product_id = rec.product_id
+                        await sink.emit(
+                            "pkg_hit",
+                            {
+                                "served_from_cache": False,
+                                "refresh": True,
+                                "product_id": rec.product_id,
+                                "cached_run_id": latest_run.run_id,
+                            },
+                            stage="refresh",
+                        )
+                        await sink.emit("stage_changed", {"stage": "refresh"}, stage="refresh")
+                        anchor = _anchor_from_identity(prev_out.identity, h)
+                        hq = [v for v in h.variants if v.purpose in ("anchor", "harvest")]
+                        await self._emit_queries(
+                            sink, trace_builder, hq, round_num=1, stage="refresh", template_stats=template_stats, category=h.category
+                        )
+                        lookup_ids = _lookup_ids(anchor.identifiers, anchor.brand, anchor.model)
+                        leads = await self.registry.search_all(hq) + await self.registry.lookup_all(lookup_ids)
+                        lead_hints: dict[str, str | None] = {normalize_url(l.url): l.tier_hint for l in leads}
+                        urls = [l.url for l in leads][: self.budget.max_pages]
+                        pages = await self._fetch_pages(
+                            urls,
+                            sink,
+                            trace_builder,
+                            stage="refresh",
+                            bypass_cache=True,
+                            lead_hints=lead_hints,
+                        )
+                        claims, fresh_offers, images = await self.harvest(
+                            anchor,
+                            pages,
+                            lead_hints,
+                            trace,
+                            llm_calls_left=llm_calls_left,
+                            structured_cache=st_cache,
+                            page_matches_out=page_matches,
+                            page_tiers_out=page_tiers,
+                            page_kinds_out=page_kinds,
+                            llm_urls_out=llm_extracted_urls,
+                            sibling_pages_out=sibling_pages,
+                            custom_specs=custom_specs,
+                            extra_claims_out=extra_claims,
+                            extra_raw_keys_out=extra_raw_keys,
+                            sink=sink,
+                            trace_builder=trace_builder,
+                        )
+                        raw_valid_claims = prefilter_claims(claims, specs, trace.events)
+                        cluster_reasons: dict[str, set[str]] = {}
+                        clusters = assign_clusters(
+                            raw_valid_claims + extra_claims,
+                            page_texts={p.url: p.text for p in pages},
+                            policy=self.policy,
+                            reasons_out=cluster_reasons,
+                        )
+                        for c in raw_valid_claims:
+                            c.independence_cluster = clusters.get(c.url)
+                        for c in extra_claims:
+                            c.independence_cluster = clusters.get(c.url)
+                        trace_builder.copy_clusters = {k: sorted(v) for k, v in cluster_reasons.items()}
+                        source_w: dict[str, float] = {}
+                        new_fields = truth_discovery(raw_valid_claims, specs, self.ledger, h.category, weights_out=source_w)
+                        prev_fields = {**prev_out.core, **prev_out.attributes}
+                        merged_fields: dict[str, ResolvedField] = {}
+                        for k in specs:
+                            pf = prev_fields.get(k)
+                            nf = new_fields.get(k)
+                            if pf is not None and pf.status == "verified":
+                                merged_fields[k] = pf
+                            elif nf is not None:
+                                merged_fields[k] = nf
+                            elif pf is not None:
+                                merged_fields[k] = pf
+                        extra_fields = self._resolve_extra(extra_claims, penalized_urls, h.category, source_w)
+                        for ek, erf in prev_out.extra.items():
+                            if ek not in extra_fields and erf.status == "verified":
+                                extra_fields[ek] = erf
+                        out = self.assemble_output(
+                            anchor,
+                            h,
+                            specs,
+                            pages,
+                            raw_valid_claims,
+                            merged_fields,
+                            fresh_offers,
+                            images or list(prev_out.media.get("images", [])),
+                            lead_hints,
+                            trace,
+                            1,
+                            "refresh",
+                            t0,
+                            cost_t0,
+                            run_id=run_id,
+                            extra=extra_fields,
+                        )
+                        out.identity = dict(prev_out.identity)
+                        trace_builder.warnings = list(out.warnings)
+                        trace_builder.connectors_failed = list(out.meta.connectors_failed)
+                        trace_builder.log = list(trace.events)
+                        trace_builder.record_round(1, {"mode": "refresh", "pages": len(pages), "claims": len(raw_valid_claims)})
+                        run_trace = trace_builder.build()
+                        out.__dict__["_run_trace"] = run_trace
+                        await self._persist_after_run(
+                            out,
+                            h,
+                            run_trace,
+                            extra_fields,
+                            extra_raw_keys,
+                            template_stats,
+                            existing_product_id=rec.product_id,
+                        )
+                        await sink.emit(
+                            "truth_resolved",
+                            {"fields": {k: v.status for k, v in merged_fields.items()}},
+                            stage="truth",
+                        )
+                        await sink.emit(
+                            "run_completed",
+                            {"run_id": run_id, "mode": "refresh", "product_id": rec.product_id, "duration_ms": out.meta.duration_ms},
+                            stage="done",
+                        )
+                        state = {
+                            "hypothesis": h,
+                            "anchor": anchor,
+                            "specs": specs,
+                            "pages": pages,
+                            "claims": raw_valid_claims,
+                            "fields": merged_fields,
+                            "warnings": list(out.warnings),
+                            "unresolved": list(out.unresolved),
+                            "offers": fresh_offers,
+                            "images": images,
+                            "trace": trace,
+                            "run_trace": run_trace,
+                            "rounds": 1,
+                            "lead_hints": lead_hints,
+                            "structured_cache": st_cache,
+                            "page_matches": page_matches,
+                            "page_tiers": page_tiers,
+                            "page_kinds": page_kinds,
+                            "llm_extracted_urls": llm_extracted_urls,
+                            "mode": "refresh",
+                            "pkg_product_id": rec.product_id,
+                        }
+                        return out, state
+
+            # Standard full pipeline
+            await sink.emit("stage_changed", {"stage": "anchor"}, stage="anchor")
+            anchor, pages = await self.anchor(
+                h, trace, structured_cache=st_cache, sink=sink, trace_builder=trace_builder
+            )
+            lead_hints = {}
+            await sink.emit("stage_changed", {"stage": "harvest"}, stage="harvest")
             hq = [v for v in h.variants if v.purpose in ("anchor", "harvest")]
+            await self._emit_queries(
+                sink, trace_builder, hq, round_num=1, stage="harvest", template_stats=template_stats, category=h.category
+            )
             lookup_ids = _lookup_ids(anchor.identifiers, anchor.brand, anchor.model)
             leads = await self.registry.search_all(hq) + await self.registry.lookup_all(lookup_ids)
             for l in leads:
                 lead_hints[normalize_url(l.url)] = l.tier_hint
             seen_urls = {p.url for p in pages}
-            more = await self.fetcher.fetch_many([l.url for l in leads if l.url not in seen_urls][: self.budget.max_pages])
+            more_urls = [l.url for l in leads if l.url not in seen_urls][: self.budget.max_pages]
+            more = await self._fetch_pages(
+                more_urls, sink, trace_builder, stage="harvest", lead_hints=lead_hints
+            )
             pages = pages + more
             claims, offers, images = await self.harvest(
-                anchor, pages, lead_hints, trace,
+                anchor,
+                pages,
+                lead_hints,
+                trace,
                 llm_calls_left=llm_calls_left,
                 structured_cache=st_cache,
                 page_matches_out=page_matches,
@@ -441,6 +1307,11 @@ class Pipeline:
                 page_kinds_out=page_kinds,
                 llm_urls_out=llm_extracted_urls,
                 sibling_pages_out=sibling_pages,
+                custom_specs=custom_specs,
+                extra_claims_out=extra_claims,
+                extra_raw_keys_out=extra_raw_keys,
+                sink=sink,
+                trace_builder=trace_builder,
             )
             raw_valid_claims = prefilter_claims(claims, specs, trace.events)
 
@@ -472,7 +1343,7 @@ class Pipeline:
                 return filtered
 
             claims = _apply_neg()
-            if mode == "deep" and not anchor.identifiers.gtins and images and barcode_image_available():
+            if eff_mode == "deep" and not anchor.identifiers.gtins and images and barcode_image_available():
                 matched_imgs = sorted(
                     (im for im in images if (im.get("entity_match") or 0.0) >= 0.7 and im.get("url")),
                     key=lambda im: -(im.get("entity_match") or 0.0),
@@ -489,13 +1360,25 @@ class Pipeline:
                         if best_pages:
                             best_pages.sort(key=lambda kv: -kv[1])
                             anchor.supporting_urls.append(best_pages[0][0])
-            clusters = assign_clusters(claims, page_texts={p.url: p.text for p in pages}, policy=self.policy)
+
+            cluster_reasons = {}
+            clusters = assign_clusters(
+                claims + extra_claims,
+                page_texts={p.url: p.text for p in pages},
+                policy=self.policy,
+                reasons_out=cluster_reasons,
+            )
             for c in claims:
                 c.independence_cluster = clusters.get(c.url)
-            fields = truth_discovery(claims, specs, self.ledger, h.category)
-            self.on_event("round_done", {"round": 1, "fields": {k: v.status for k, v in fields.items()}})
+            for c in extra_claims:
+                c.independence_cluster = clusters.get(c.url)
+            source_w = {}
+            fields = truth_discovery(claims, specs, self.ledger, h.category, weights_out=source_w)
+            trace_builder.record_round(1, {"claims": len(claims), "pages": len(pages), "fields": {k: v.status for k, v in fields.items()}})
+            await sink.emit("round_completed", {"round": 1, "fields": {k: v.status for k, v in fields.items()}}, stage="harvest")
             rounds = 1
             prev_conf = {k: f.confidence for k, f in fields.items()}
+
             # hole-driven rounds
             while rounds < self.budget.max_rounds and (time.monotonic() - t0) < self.budget.max_seconds:
                 holes = self.holes(fields, specs)[:10]
@@ -503,9 +1386,20 @@ class Pipeline:
                     break
                 queries: list[QueryVariant] = []
                 for spec in holes:
-                    for q in hole_queries(anchor.brand, anchor.model or h.raw, anchor.identifiers.mpn, spec.key, h.category, anchor.langs)[:2]:
+                    for q in hole_queries(
+                        anchor.brand,
+                        anchor.model or h.raw,
+                        anchor.identifiers.mpn,
+                        spec.key,
+                        h.category,
+                        anchor.langs,
+                        spec=spec,
+                    )[:2]:
                         queries.append(q)
                         trace.search_log[spec.key].append(q.text)
+                await self._emit_queries(
+                    sink, trace_builder, queries, round_num=rounds + 1, stage="harvest", template_stats=template_stats, category=h.category
+                )
                 new_leads = await self.registry.search_all(queries)
                 for l in new_leads:
                     lead_hints.setdefault(normalize_url(l.url), l.tier_hint)
@@ -513,10 +1407,15 @@ class Pipeline:
                 if not urls:
                     trace.log(f"round {rounds + 1}: no new leads for holes {[s.key for s in holes]}")
                     break
-                new_pages = await self.fetcher.fetch_many(urls[: self.budget.max_pages])
+                new_pages = await self._fetch_pages(
+                    urls[: self.budget.max_pages], sink, trace_builder, stage="harvest", lead_hints=lead_hints
+                )
                 pages += new_pages
                 nc, no, ni = await self.harvest(
-                    anchor, new_pages, lead_hints, trace,
+                    anchor,
+                    new_pages,
+                    lead_hints,
+                    trace,
                     needed_fields={s.key for s in holes},
                     llm_calls_left=llm_calls_left,
                     structured_cache=st_cache,
@@ -525,26 +1424,51 @@ class Pipeline:
                     page_kinds_out=page_kinds,
                     llm_urls_out=llm_extracted_urls,
                     sibling_pages_out=sibling_pages,
+                    custom_specs=custom_specs,
+                    extra_claims_out=extra_claims,
+                    extra_raw_keys_out=extra_raw_keys,
+                    sink=sink,
+                    trace_builder=trace_builder,
                 )
                 nc = prefilter_claims(nc, specs, trace.events)
                 raw_valid_claims += nc
                 claims = _apply_neg()
                 offers += no
                 images += ni
-                clusters = assign_clusters(claims, page_texts={p.url: p.text for p in pages}, policy=self.policy)
+                cluster_reasons = {}
+                clusters = assign_clusters(
+                    claims + extra_claims,
+                    page_texts={p.url: p.text for p in pages},
+                    policy=self.policy,
+                    reasons_out=cluster_reasons,
+                )
                 for c in claims:
                     c.independence_cluster = clusters.get(c.url)
-                fields = truth_discovery(claims, specs, self.ledger, h.category)
+                for c in extra_claims:
+                    c.independence_cluster = clusters.get(c.url)
+                source_w = {}
+                fields = truth_discovery(claims, specs, self.ledger, h.category, weights_out=source_w)
                 rounds += 1
                 conf = {k: f.confidence for k, f in fields.items()}
-                gain = sum(abs(conf[k] - prev_conf.get(k, 0.0)) for k in conf)   # any movement (new evidence or new conflict) counts
+                gain = sum(abs(conf[k] - prev_conf.get(k, 0.0)) for k in conf)
                 trace.log(f"round {rounds}: +{len(nc)} claims, gain={gain:.3f}")
-                self.on_event("round_done", {"round": rounds, "gain": gain})
+                trace_builder.record_round(rounds, {"new_claims": len(nc), "gain": round(gain, 3)})
+                await sink.emit("round_completed", {"round": rounds, "gain": gain}, stage="harvest")
                 prev_conf = conf
                 if gain < self.budget.gain_eps:
                     break
+
+            await sink.emit("stage_changed", {"stage": "truth"}, stage="truth")
+            trace_builder.copy_clusters = {k: sorted(v) for k, v in cluster_reasons.items()}
+
             # judge unresolved conflicts before assembly
             if self.judge is not None and self.judge.available():
+                await sink.emit("stage_changed", {"stage": "judge"}, stage="judge")
+                pending_judged: list[tuple[str, dict[str, Any]]] = []
+
+                def _on_judged(field_key: str, decision: dict[str, Any]) -> None:
+                    pending_judged.append((field_key, decision))
+
                 fields = await self.judge.adjudicate_conflicts(
                     anchor.canonical_name,
                     fields,
@@ -552,13 +1476,50 @@ class Pipeline:
                     specs,
                     max_calls=self.budget.max_judge_calls,
                     trace=trace,
+                    on_judged=_on_judged,
                 )
+                for fk, dec in pending_judged:
+                    trace_builder.record_judge(
+                        fk,
+                        dec.get("decision", "abstain"),
+                        chosen_value=dec.get("chosen_value"),
+                        status=dec.get("status"),
+                        confidence=dec.get("confidence"),
+                        reason=dec.get("reason"),
+                        candidates_count=dec.get("candidates_count"),
+                    )
+                    await sink.emit("conflict_judged", dec, stage="judge")
+
+            extra_fields = self._resolve_extra(extra_claims, penalized_urls, h.category, source_w)
             offers = [o for o in offers if o.get("url") not in penalized_urls]
-            # guard + assemble
-            out = self.assemble_output(
-                anchor, h, specs, pages, claims, fields, offers, images, lead_hints, trace, rounds, mode, t0, cost_t0,
-                run_id=run_id,
+
+            await sink.emit(
+                "truth_resolved",
+                {"fields": {k: v.status for k, v in fields.items()}, "extra_count": len(extra_fields)},
+                stage="truth",
             )
+
+            # guard + assemble
+            await sink.emit("stage_changed", {"stage": "assemble"}, stage="assemble")
+            out = self.assemble_output(
+                anchor,
+                h,
+                specs,
+                pages,
+                claims,
+                fields,
+                offers,
+                images,
+                lead_hints,
+                trace,
+                rounds,
+                eff_mode,
+                t0,
+                cost_t0,
+                run_id=run_id,
+                extra=extra_fields,
+            )
+
             # learn: ledger update
             claims_by_field: dict[str, list[Claim]] = defaultdict(list)
             for c in claims:
@@ -578,7 +1539,40 @@ class Pipeline:
                 if is_secondary_context_claim(c, canonical_ctx_by_field.get(c.field)):
                     continue
                 self.ledger.update(c.domain, h.category, c.field, equivalent(rf.value, c.value, specs[c.field]))
-            state: dict[str, Any] = {
+
+            # Update template hit stats (at least one verified field produced)
+            if template_stats and any(rf.status == "verified" for rf in fields.values()):
+                for key in template_stats:
+                    template_stats[key][0] += 1
+
+            trace_builder.field_evidence_summary = {
+                k: {"status": v.status, "confidence": v.confidence, "sources": len(v.sources)}
+                for k, v in fields.items()
+            }
+            trace_builder.warnings = list(out.warnings)
+            trace_builder.connectors_failed = list(out.meta.connectors_failed)
+            trace_builder.log = list(trace.events)
+            run_trace = trace_builder.build()
+            out.__dict__["_run_trace"] = run_trace
+
+            saved_pid = await self._persist_after_run(
+                out, h, run_trace, extra_fields, extra_raw_keys, template_stats
+            )
+
+            await sink.emit(
+                "run_completed",
+                {
+                    "run_id": run_id,
+                    "mode": eff_mode,
+                    "rounds": rounds,
+                    "pages_fetched": len(pages),
+                    "duration_ms": out.meta.duration_ms,
+                    "product_id": saved_pid,
+                },
+                stage="done",
+            )
+
+            state = {
                 "hypothesis": h,
                 "anchor": anchor,
                 "specs": specs,
@@ -590,6 +1584,7 @@ class Pipeline:
                 "offers": offers,
                 "images": images,
                 "trace": trace,
+                "run_trace": run_trace,
                 "rounds": rounds,
                 "lead_hints": lead_hints,
                 "structured_cache": st_cache,
@@ -597,15 +1592,38 @@ class Pipeline:
                 "page_tiers": page_tiers,
                 "page_kinds": page_kinds,
                 "llm_extracted_urls": llm_extracted_urls,
-                "mode": mode,
+                "mode": eff_mode,
+                "extra": extra_fields,
+                "pkg_product_id": saved_pid,
             }
             return out, state
+        except Exception as exc:
+            await sink.emit("run_error", {"run_id": run_id, "error": str(exc), "error_type": type(exc).__name__}, stage="error")
+            raise
         finally:
             if not getattr(self.llm, "_managed_externally", False):
                 await self.llm.aclose()
 
-    async def run(self, name: str, hints: dict | None = None, mode: str = "standard") -> Output:
-        out, _ = await self.run_with_state(name, hints=hints, mode=mode)
+    async def run(
+        self,
+        name: str,
+        hints: dict | None = None,
+        mode: str = "standard",
+        *,
+        use_pkg: bool | None = None,
+        refresh: bool | None = None,
+        schema: Any = None,
+        on_event: Any = None,
+    ) -> Output:
+        out, _ = await self.run_with_state(
+            name,
+            hints=hints,
+            mode=mode,
+            use_pkg=use_pkg,
+            refresh=refresh,
+            schema=schema,
+            on_event=on_event,
+        )
         return out
 
     def _identity(self, anchor: Anchor, pages: list[Page], hints: dict, trace: Trace) -> dict:
@@ -614,20 +1632,39 @@ class Pipeline:
             for u in urls[:3]:
                 p = next((p for p in pages if p.url == u), None)
                 if p:
-                    refs.append(SourceRef(url=u, tier=self.policy.tier_for(p, hints.get(normalize_url(u))), snippet=snippet or str(value), fetched_at=p.fetched_at, snapshot=p.snapshot))
+                    refs.append(
+                        SourceRef(
+                            url=u,
+                            tier=self.policy.tier_for(p, hints.get(normalize_url(u))),
+                            snippet=snippet or str(value),
+                            fetched_at=p.fetched_at,
+                            snapshot=p.snapshot,
+                        )
+                    )
             st = "verified" if len(refs) >= 2 or any(r.tier == "A" for r in refs) else "single_source" if refs else "unknown"
-            return ResolvedField(value=value, status=st, confidence=0.95 if st == "verified" else 0.7 if refs else 0.0, sources=refs,
-                                 resolution=Resolution(method="identifier" if refs else "none", independent_votes=len(refs), margin=1.0))
+            return ResolvedField(
+                value=value,
+                status=st,
+                confidence=0.95 if st == "verified" else 0.7 if refs else 0.0,
+                sources=refs,
+                resolution=Resolution(method="identifier" if refs else "none", independent_votes=len(refs), margin=1.0),
+            )
+
         sup = anchor.supporting_urls
         return {
             "status": "resolved" if anchor.confidence >= 0.6 else "resolved_with_ambiguity" if anchor.confidence >= 0.4 else "unresolved",
             "confidence": anchor.confidence,
-            "brand": fld(anchor.brand, sup), "model": fld(anchor.model, sup), "model_normalized": anchor.model_normalized,
+            "brand": fld(anchor.brand, sup),
+            "model": fld(anchor.model, sup),
+            "model_normalized": anchor.model_normalized,
             "variant": {"axes": {k: fld(v, sup) for k, v in anchor.variant_axes.items()}},
             "mpn": fld(anchor.identifiers.mpn, sup) if anchor.identifiers.mpn else ResolvedField(status="unknown"),
             "gtins": fld(anchor.identifiers.gtins, sup) if anchor.identifiers.gtins else ResolvedField(status="unknown"),
-            "category_path": category_path(anchor.category), "canonical_name": anchor.canonical_name,
-            "aliases": [], "lifecycle": {}, "alternatives_considered": anchor.alternatives,
+            "category_path": category_path(anchor.category),
+            "canonical_name": anchor.canonical_name,
+            "aliases": [],
+            "lifecycle": {},
+            "alternatives_considered": anchor.alternatives,
         }
 
     @staticmethod
@@ -641,6 +1678,34 @@ class Pipeline:
         return reason
 
 
-async def resolve(name: str, registry: ConnectorRegistry, fetcher: Fetcher, **kw) -> Output:
+async def resolve(
+    name: str,
+    registry: ConnectorRegistry,
+    fetcher: Fetcher,
+    *,
+    config: PipelineConfig | None = None,
+    storage: PTEStorage | None = None,
+    use_pkg: bool | None = None,
+    refresh: bool | None = None,
+    schema: Any = None,
+    on_event: Any = None,
+    **kw,
+) -> Output:
+    run_kw: dict[str, Any] = {k: v for k, v in kw.items() if k in ("hints", "mode")}
+    pipe_kw: dict[str, Any] = {k: v for k, v in kw.items() if k not in ("hints", "mode")}
     async with fetcher:
-        return await Pipeline(registry, fetcher, **kw).run(name, **{k: v for k, v in kw.items() if k in ("hints", "mode")})
+        return await Pipeline(
+            registry,
+            fetcher,
+            storage=storage,
+            config=config,
+            on_event=on_event,
+            **pipe_kw,
+        ).run(
+            name,
+            use_pkg=use_pkg,
+            refresh=refresh,
+            schema=schema,
+            on_event=on_event,
+            **run_kw,
+        )

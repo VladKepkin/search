@@ -11,7 +11,11 @@ FIELD_KEYS = {"status", "confidence", "sources"}
 
 def _restore_value(node: Any) -> Any:
     if isinstance(node, dict):
-        if FIELD_KEYS <= node.keys() and "value" not in node:
+        is_field = FIELD_KEYS <= node.keys()
+        for k in list(node.keys()):
+            if node[k] is None and not (is_field and k == "value"):
+                del node[k]
+        if is_field and "value" not in node:
             node["value"] = None
         for v in node.values():
             _restore_value(v)

@@ -1,0 +1,121 @@
+id: "electronics/monitors"
+extends: "electronics"
+path:
+  - "electronics"
+  - "monitors"
+keywords:
+  - "monitor"
+  - "gaming monitor"
+  - "ultrawide"
+  - "монітор"
+  - "монитор"
+  - "bildschirm"
+variant_axes:
+  - "color"
+discriminative_fields:
+  - "display_in"
+  - "resolution"
+  - "panel_type"
+  - "refresh_rate_hz"
+
+attributes:
+  - key: "display_in"
+    section: "attributes"
+    kind: "number"
+    unit: "in"
+    synonyms:
+      - "screen size"
+      - "display size"
+      - "diagonal"
+      - "діагональ"
+      - "диагональ"
+      - "bildschirmdiagonale"
+    tolerance: 0.02
+    range: [10, 100]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "resolution"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "resolution"
+      - "native resolution"
+      - "роздільна здатність"
+      - "разрешение"
+      - "auflösung"
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "panel_type"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "panel type"
+      - "panel technology"
+      - "тип матриці"
+      - "тип матрицы"
+      - "panel-typ"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "refresh_rate_hz"
+    section: "attributes"
+    kind: "number"
+    unit: "Hz"
+    synonyms:
+      - "refresh rate"
+      - "max refresh rate"
+      - "частота оновлення"
+      - "частота обновления"
+      - "bildwiederholfrequenz"
+    tolerance: 0.0
+    range: [30, 600]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "response_time_ms"
+    section: "attributes"
+    kind: "number"
+    unit: "ms"
+    synonyms:
+      - "response time"
+      - "gtg response time"
+      - "час відгуку"
+      - "время отклика"
+      - "reaktionszeit"
+    tolerance: 0.05
+    range: [0.01, 50]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "brightness_nits"
+    section: "attributes"
+    kind: "number"
+    unit: "nits"
+    synonyms:
+      - "brightness"
+      - "peak brightness"
+      - "luminance"
+      - "яскравість"
+      - "яркость"
+      - "helligkeit"
+    tolerance: 0.05
+    range: [50, 5000]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "vesa_mount"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "vesa"
+      - "vesa mount"
+      - "wall mount"
+      - "кріплення vesa"
+      - "крепление vesa"
+    weight: 0.5
+    expected_in: ["retail", "datasheet"]
+  - key: "hdr_support"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "hdr"
+      - "hdr support"
+      - "підтримка hdr"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]

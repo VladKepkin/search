@@ -151,6 +151,7 @@ def assign_clusters(
     owners: Mapping[str, str] | None = None,
     page_texts: Mapping[str, str] | None = None,
     text_threshold: float = 0.72,
+    reasons_out: dict[str, set[str]] | None = None,
 ) -> dict[str, str]:
     """Returns url -> cluster id.
 
@@ -170,6 +171,7 @@ def assign_clusters(
     urls = sorted(by_url)
     fp = {u: _shingles(" ; ".join(f"{c.field}={c.raw}" for c in sorted(by_url[u], key=lambda c: c.field))) for u in urls}
     parent = {u: u for u in urls}
+    root_reasons: dict[str, set[str]] = defaultdict(set)
 
     def find(x):
         while parent[x] != x:
@@ -177,8 +179,14 @@ def assign_clusters(
             x = parent[x]
         return x
 
-    def union(a, b):
-        parent[find(a)] = find(b)
+    def union(a, b, reason: str | None = None):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+            if ra in root_reasons:
+                root_reasons[rb].update(root_reasons.pop(ra))
+        if reason is not None:
+            root_reasons[rb].add(reason)
 
     # Levels 1 & 2: shared owner or copied extracted claim spec-block
     for i, a in enumerate(urls):
@@ -187,8 +195,10 @@ def assign_clusters(
             oa, ob = eff.owner_for(da), eff.owner_for(db)
             same_owner = oa is not None and oa == ob
             copied = len(fp[a]) >= 6 and len(fp[b]) >= 6 and _jaccard(fp[a], fp[b]) >= threshold
-            if same_owner or copied:
-                union(a, b)
+            if same_owner:
+                union(a, b, "same_owner")
+            if copied:
+                union(a, b, "copied_claims")
 
     # Level 3: copied page spec text (never merges Tier A pages)
     if page_texts is not None:
@@ -214,7 +224,7 @@ def assign_clusters(
             sa = sh[a]
             la = len(sa)
             for b in cand_urls[i + 1:]:
-                if find(a) == find(b):
+                if find(a) == find(b) and reasons_out is None:
                     continue
                 if page_tiers[a] == "A" or page_tiers[b] == "A":
                     continue
@@ -228,12 +238,16 @@ def assign_clusters(
                     if est < text_threshold - 0.12:
                         continue
                 if _jaccard(sa, sb) >= text_threshold:
-                    union(a, b)
+                    union(a, b, "copied_text")
 
     roots = {}
     out = {}
     for u in urls:
         r = find(u)
-        roots.setdefault(r, f"c{len(roots) + 1}")
-        out[u] = roots[r]
+        cid = roots.setdefault(r, f"c{len(roots) + 1}")
+        out[u] = cid
+    if reasons_out is not None:
+        for r, cid in roots.items():
+            if root_reasons.get(r):
+                reasons_out.setdefault(cid, set()).update(root_reasons[r])
     return out

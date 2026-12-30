@@ -1,0 +1,161 @@
+id: "electronics/smartphones"
+extends: "electronics"
+path:
+  - "electronics"
+  - "smartphones"
+keywords:
+  - "iphone"
+  - "galaxy"
+  - "smartphone"
+  - "смартфон"
+  - "pixel"
+  - "xiaomi"
+  - "redmi"
+  - "телефон"
+variant_axes:
+  - "color"
+  - "storage_gb"
+  - "region"
+discriminative_fields:
+  - "display_in"
+  - "battery_mah"
+  - "chipset"
+  - "ram_gb"
+
+attributes:
+  - key: "display_in"
+    section: "attributes"
+    kind: "number"
+    unit: "in"
+    synonyms:
+      - "display size"
+      - "screen size"
+      - "діагональ"
+      - "диагональ"
+      - "displaygröße"
+    tolerance: 0.02
+    range: [2, 15]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "storage_gb"
+    section: "attributes"
+    kind: "number"
+    unit: "GB"
+    synonyms:
+      - "storage"
+      - "internal storage"
+      - "вбудована пам'ять"
+      - "встроенная память"
+      - "speicher"
+    tolerance: 0.0
+    range: [1, 4096]
+    variant_specific: true
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "ram_gb"
+    section: "attributes"
+    kind: "number"
+    unit: "GB"
+    synonyms:
+      - "ram"
+      - "memory"
+      - "оперативна пам'ять"
+      - "оперативная память"
+      - "arbeitsspeicher"
+    tolerance: 0.0
+    range: [0.5, 64]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "battery_mah"
+    section: "attributes"
+    kind: "number"
+    unit: "mAh"
+    synonyms:
+      - "battery"
+      - "battery capacity"
+      - "акумулятор"
+      - "аккумулятор"
+      - "akku"
+    tolerance: 0.02
+    range: [500, 30000]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "chipset"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "chipset"
+      - "processor"
+      - "soc"
+      - "процесор"
+      - "процессор"
+      - "prozessor"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "fast_charging_w"
+    section: "attributes"
+    kind: "number"
+    unit: "W"
+    synonyms:
+      - "fast charging"
+      - "charging power"
+      - "wired charging"
+      - "швидка зарядка"
+      - "быстрая зарядка"
+      - "schnellladen"
+    tolerance: 0.02
+    range: [5, 300]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "fast charging"
+      uk: "швидка зарядка"
+      de: "Schnellladen"
+  - key: "os"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "operating system"
+      - "os"
+      - "операційна система"
+      - "операционная система"
+      - "betriebssystem"
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "refresh_rate_hz"
+    section: "attributes"
+    kind: "number"
+    unit: "Hz"
+    synonyms:
+      - "refresh rate"
+      - "display refresh rate"
+      - "частота оновлення"
+      - "частота обновления"
+      - "bildwiederholfrequenz"
+    tolerance: 0.0
+    range: [30, 360]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "refresh rate"
+      uk: "частота оновлення"
+      de: "Bildwiederholfrequenz"
+  - key: "main_camera_mp"
+    section: "attributes"
+    kind: "number"
+    unit: "MP"
+    synonyms:
+      - "main camera"
+      - "rear camera"
+      - "primary camera"
+      - "основна камера"
+      - "основная камера"
+      - "hauptkamera"
+    tolerance: 0.02
+    range: [1, 500]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "main camera"
+      uk: "основна камера"
+      de: "Hauptkamera"

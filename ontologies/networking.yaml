@@ -1,0 +1,114 @@
+id: "electronics/networking"
+extends: "electronics"
+path:
+  - "electronics"
+  - "networking"
+keywords:
+  - "router"
+  - "switch"
+  - "mikrotik"
+  - "routerboard"
+  - "unifi"
+  - "access point"
+  - "firewall"
+  - "маршрутизатор"
+  - "роутер"
+  - "комутатор"
+  - "коммутатор"
+variant_axes:
+  - "color"
+  - "region"
+discriminative_fields:
+  - "wifi_standard"
+  - "ethernet_ports"
+  - "max_throughput_mbps"
+  - "poe_support"
+
+attributes:
+  - key: "wifi_standard"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "wi-fi standard"
+      - "wifi standard"
+      - "wireless standard"
+      - "стандарт wi-fi"
+      - "стандарт wifi"
+      - "wlan-standard"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "max_throughput_mbps"
+    section: "attributes"
+    kind: "number"
+    unit: "Mbps"
+    synonyms:
+      - "max speed"
+      - "throughput"
+      - "data rate"
+      - "максимальна швидкість"
+      - "пропускна здатність"
+      - "скорость передачи"
+    tolerance: 0.05
+    range: [1, 1000000]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "ethernet_ports"
+    section: "attributes"
+    kind: "number"
+    synonyms:
+      - "ethernet ports"
+      - "lan ports"
+      - "rj45 ports"
+      - "кількість портів"
+      - "порти lan"
+      - "порты ethernet"
+    tolerance: 0.0
+    range: [0, 128]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "sfp_ports"
+    section: "attributes"
+    kind: "number"
+    synonyms:
+      - "sfp ports"
+      - "sfp+ ports"
+      - "optical ports"
+      - "порти sfp"
+      - "порты sfp"
+    tolerance: 0.0
+    range: [0, 64]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "poe_support"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "poe"
+      - "poe support"
+      - "power over ethernet"
+      - "підтримка poe"
+      - "поддержка poe"
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "poe_budget_w"
+    section: "attributes"
+    kind: "number"
+    unit: "W"
+    synonyms:
+      - "poe budget"
+      - "poe power budget"
+      - "бюджет poe"
+    tolerance: 0.02
+    range: [1, 5000]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "frequency_band_ghz"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "frequency band"
+      - "bands"
+      - "діапазон частот"
+      - "частотный диапазон"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]

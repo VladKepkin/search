@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .ontology import get_ontology_version
+
 Tier = Literal["A", "B", "C", "D", "E"]
 Status = Literal["verified", "single_source", "conflict", "inferred", "unknown"]
 AxisVerdict = Literal["exact", "absent", "multi", "conflict_head", "conflict_body"]
@@ -31,6 +33,7 @@ class QueryVariant(BaseModel):
     purpose: Literal["anchor", "harvest", "hole"] = "anchor"
     lang: str = "en"
     target_field: str | None = None
+    template_id: str | None = None
 
 
 class QueryHypothesis(BaseModel):
@@ -170,7 +173,7 @@ class RunMeta(BaseModel):
     pages_fetched: int = 0
     connectors_failed: list[str] = Field(default_factory=list)
     schema_version: str = "1.0.0"
-    ontology_version: str = "2026.09"
+    ontology_version: str = Field(default_factory=get_ontology_version)
     generated_at: str = Field(default_factory=now_iso)
 
 

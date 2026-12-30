@@ -28,10 +28,11 @@ from .mcp_session import (
     submit_claims,
 )
 from .models import QueryVariant
-from .ontology import CATEGORIES, category_path, specs_for
+from .ontology import CATEGORIES, category_path, get_ontology, specs_for
 from .pipeline import Budget, Pipeline
 from .policy import DomainPolicy
 from .query import detect_brand, hole_queries
+from .storage import create_storage
 from .truth import Ledger
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -119,8 +120,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Product name, optionally with brand, model, variant, or GTIN."},
-                    "mode": {"type": "string", "enum": ["fast", "standard", "deep"], "default": "standard"},
+                    "mode": {"type": "string", "enum": ["fast", "standard", "deep", "refresh"], "default": "standard"},
                     "category": {"type": "string", "description": "Optional ontology category hint."},
+                    "schema": {"type": ["array", "object", "string"], "description": "Optional custom attribute schema (DSL string, JSON Schema object, or array of attribute specs)."},
+                    "use_pkg": {"type": "boolean", "default": True, "description": "Check Product Knowledge Graph cache before live resolution."},
                     "offline": {"type": "boolean", "description": "Disable network and use cache/fixtures only."},
                     "fixtures": {"type": "string", "description": "Optional path to fixture index.json."},
                     "tier_a": {"type": "array", "items": {"type": "string"}, "description": "Domains to treat as Tier A."},
@@ -484,17 +487,20 @@ class MCPServer:
         if not name:
             return self._err("Missing required argument: name")
         mode = str(args.get("mode") or "standard")
-        if mode not in ("fast", "standard", "deep"):
+        if mode not in ("fast", "standard", "deep", "refresh"):
             return self._err(f"Invalid mode: {mode!r}")
         category = args.get("category")
         if category is not None and category not in CATEGORIES:
             return self._err(f"Unknown category: {category!r}")
         use_sampling = bool(args.get("use_sampling", True))
+        use_pkg = bool(args.get("use_pkg", True))
+        custom_schema = args.get("schema")
 
         budget = {
             "fast": Budget(max_rounds=1, max_pages=20, max_seconds=8, max_llm_calls=2),
             "standard": Budget(max_llm_calls=8),
             "deep": Budget(max_rounds=8, max_pages=200, max_seconds=300, max_llm_calls=25),
+            "refresh": Budget(max_rounds=1, max_pages=30, max_seconds=20, max_llm_calls=4),
         }[mode]
         registry, fetcher_config, policy = self._build_env(args)
         ledger = Ledger()
@@ -507,10 +513,31 @@ class MCPServer:
         else:
             llm = LLMExtractor(provider="none")
 
-        async with fetcher_config.create() as fetcher:
-            pipeline = Pipeline(registry, fetcher, ledger=ledger, llm=llm, budget=budget, policy=policy)
-            hints = {"category": category} if category else None
-            out, state = await pipeline.run_with_state(name, hints=hints, mode=mode)
+        db_target = self.default_config.get("db")
+        storage = create_storage(db_target, cache_dir=fetcher_config.cache_dir) if db_target else None
+        try:
+            async with fetcher_config.create() as fetcher:
+                pipeline = Pipeline(
+                    registry,
+                    fetcher,
+                    ledger=ledger,
+                    llm=llm,
+                    budget=budget,
+                    policy=policy,
+                    storage=storage,
+                )
+                hints = {"category": category} if category else None
+                out, state = await pipeline.run_with_state(
+                    name,
+                    hints=hints,
+                    mode=mode,
+                    use_pkg=use_pkg,
+                    refresh=(mode == "refresh"),
+                    schema=custom_schema,
+                )
+        finally:
+            if storage is not None:
+                storage.close()
 
         now = time.monotonic()
         session_id = "sess_" + uuid.uuid4().hex[:12]
@@ -838,14 +865,17 @@ class MCPServer:
         )
 
     async def _tool_list_ontology(self, args: dict[str, Any]) -> dict[str, Any]:
+        ont = get_ontology()
         cat = args.get("category")
         if cat is not None:
-            if cat not in CATEGORIES:
+            cat_def = ont.get_category(cat)
+            if cat_def is None:
                 return self._err(f"Unknown category: {cat!r}")
             return self._ok(
                 {
-                    "category": cat,
-                    "path": category_path(cat),
+                    "ontology_version": ont.version,
+                    "category": cat_def.id,
+                    "path": list(cat_def.path),
                     "fields": [
                         {
                             "key": s.key,
@@ -857,21 +887,22 @@ class MCPServer:
                             "weight": s.weight,
                             "range": list(s.range) if s.range is not None else None,
                         }
-                        for s in specs_for(cat)
+                        for s in ont.specs_for(cat_def.id)
                     ],
                 }
             )
         return self._ok(
             {
+                "ontology_version": ont.version,
                 "categories": [
                     {
                         "id": cid,
-                        "path": info["path"],
-                        "keywords": info["keywords"],
-                        "field_count": len(specs_for(cid)),
+                        "path": list(ont.categories[cid].path),
+                        "keywords": list(ont.categories[cid].keywords),
+                        "field_count": len(ont.specs_for(cid)),
                     }
-                    for cid, info in CATEGORIES.items()
-                ]
+                    for cid in ont.list_categories()
+                ],
             }
         )
 
@@ -879,6 +910,7 @@ class MCPServer:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="pte-mcp")
     ap.add_argument("--cache", default=os.getenv("PTE_CACHE", ".pte_cache"))
+    ap.add_argument("--db", default=os.getenv("PTE_DATABASE_URL"))
     ap.add_argument("--policy", default=os.getenv("PTE_DOMAIN_POLICY"))
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--fixtures", help="path to fixture index.json")
@@ -899,6 +931,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     default_config: dict[str, Any] = {
         "cache": args.cache,
+        "db": args.db,
         "policy": args.policy,
         "offline": args.offline,
         "fixtures": args.fixtures,

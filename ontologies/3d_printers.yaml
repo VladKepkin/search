@@ -1,0 +1,154 @@
+id: "manufacturing/3d_printers"
+extends: "core"
+path:
+  - "manufacturing"
+  - "3d_printers"
+keywords:
+  - "3d printer"
+  - "3d-printer"
+  - "3d принтер"
+  - "3d-принтер"
+  - "ender"
+  - "bambulab"
+  - "prusa"
+  - "voron"
+  - "k1 max"
+  - "p1s"
+  - "x1c"
+variant_axes:
+  - "color"
+  - "kit"
+discriminative_fields:
+  - "build_volume_x_mm"
+  - "build_volume_y_mm"
+  - "build_volume_z_mm"
+  - "max_nozzle_temp_c"
+  - "print_technology"
+
+attributes:
+  - key: "print_technology"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "technology"
+      - "print technology"
+      - "printing technology"
+      - "технологія друку"
+      - "технология печати"
+      - "drucktechnologie"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "build_volume_x_mm"
+    section: "attributes"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "build volume x"
+      - "print volume x"
+      - "область друку x"
+    tolerance: 0.01
+    range: [20, 2000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "build_volume_y_mm"
+    section: "attributes"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "build volume y"
+      - "print volume y"
+      - "область друку y"
+    tolerance: 0.01
+    range: [20, 2000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "build_volume_z_mm"
+    section: "attributes"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "build volume z"
+      - "print volume z"
+      - "область друку z"
+    tolerance: 0.01
+    range: [20, 3000]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "max_print_speed_mms"
+    section: "attributes"
+    kind: "number"
+    unit: "mm/s"
+    synonyms:
+      - "max print speed"
+      - "printing speed"
+      - "print speed"
+      - "максимальна швидкість друку"
+      - "швидкість друку"
+      - "скорость печати"
+      - "druckgeschwindigkeit"
+    tolerance: 0.05
+    range: [5, 5000]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "max_nozzle_temp_c"
+    section: "attributes"
+    kind: "number"
+    unit: "°C"
+    synonyms:
+      - "max nozzle temperature"
+      - "nozzle temperature"
+      - "hotend temperature"
+      - "температура сопла"
+      - "температура екструдера"
+      - "düsentemperatur"
+    tolerance: 0.02
+    range: [100, 600]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "max_bed_temp_c"
+    section: "attributes"
+    kind: "number"
+    unit: "°C"
+    synonyms:
+      - "max bed temperature"
+      - "heated bed temperature"
+      - "bed temperature"
+      - "температура столу"
+      - "температура стола"
+      - "heizbetttemperatur"
+    tolerance: 0.02
+    range: [20, 250]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "filament_diameter_mm"
+    section: "attributes"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "filament diameter"
+      - "діаметр філаменту"
+      - "диаметр нити"
+    tolerance: 0.02
+    range: [1.0, 5.0]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "enclosed_chamber"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "enclosed"
+      - "enclosed chamber"
+      - "закрита камера"
+      - "закрытая камера"
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "auto_leveling"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "auto bed leveling"
+      - "auto leveling"
+      - "автокалібрування"
+      - "автовыравнивание"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]

@@ -5,7 +5,7 @@ import re
 import unicodedata
 from typing import Any
 
-from .ontology import AttrSpec
+from .ontology import AttrSpec, get_ontology
 
 # unit -> (canonical_unit, factor)
 UNIT_TABLE: dict[str, tuple[str, float]] = {
@@ -26,12 +26,37 @@ UNIT_TABLE: dict[str, tuple[str, float]] = {
     # time -> months
     "month": ("months", 1), "months": ("months", 1), "міс": ("months", 1), "місяців": ("months", 1), "місяці": ("months", 1), "мес": ("months", 1), "monate": ("months", 1), "mo": ("months", 1),
     "year": ("months", 12), "years": ("months", 12), "yr": ("months", 12), "рік": ("months", 12), "роки": ("months", 12), "років": ("months", 12), "год": ("months", 12), "года": ("months", 12), "лет": ("months", 12), "jahre": ("months", 12), "jahr": ("months", 12), "lata": ("months", 12),
+    # energy
+    "wh": ("Wh", 1), "вт·год": ("Wh", 1),
+    # frequency
+    "hz": ("Hz", 1), "гц": ("Hz", 1), "khz": ("Hz", 1000), "mhz": ("Hz", 1_000_000), "ghz": ("Hz", 1_000_000_000),
+    # acoustics & electrical
+    "db": ("dB", 1), "dba": ("dB", 1), "дб": ("dB", 1),
+    "ohm": ("ohm", 1), "ω": ("ohm", 1), "ом": ("ohm", 1),
+    # optics, speed, temperature, volume, force, display, data rate, duration (hours)
+    "mp": ("MP", 1), "мп": ("MP", 1),
+    "fps": ("fps", 1),
+    "mm/s": ("mm/s", 1), "мм/с": ("mm/s", 1),
+    "°c": ("°C", 1),
+    "l": ("L", 1), "л": ("L", 1), "ml": ("L", 0.001), "мл": ("L", 0.001),
+    "kn": ("kN", 1), "кн": ("kN", 1),
+    "nits": ("nits", 1), "nit": ("nits", 1), "ніт": ("nits", 1),
+    "ms": ("ms", 1), "мс": ("ms", 1),
+    "mbps": ("Mbps", 1), "gbps": ("Mbps", 1000),
+    "h": ("h", 1), "hr": ("h", 1), "hrs": ("h", 1), "hour": ("h", 1), "hours": ("h", 1), "годин": ("h", 1), "години": ("h", 1),
 }
 
 # convert between canonical units when the target differs (e.g. in -> mm)
-CROSS: dict[tuple[str, str], float] = {("in", "mm"): 25.4, ("mm", "in"): 1 / 25.4, ("mAh", "Ah"): 0.001, ("Ah", "mAh"): 1000}
+CROSS: dict[tuple[str, str], float] = {
+    ("in", "mm"): 25.4,
+    ("mm", "in"): 1 / 25.4,
+    ("mAh", "Ah"): 0.001,
+    ("Ah", "mAh"): 1000,
+    ("GB", "TB"): 1 / 1024,
+    ("TB", "GB"): 1024,
+}
 
-NUM_RE = re.compile(r"(?<![\w.,])([-+]?\d+(?:[ ,.\u00a0]\d{3})*(?:[.,]\d+)?)(?!\d)\s*(min[\-−]1|n\.m|[A-Za-zА-Яа-яЁёіІїЇєЄ·⁻¹/\"″]{0,8})")
+NUM_RE = re.compile(r"(?<![\w.,])([-+]?\d+(?:[ ,.\u00a0]\d{3})*(?:[.,]\d+)?)(?!\d)\s*(min[\-−]1|n\.m|mm/s|[A-Za-zА-Яа-яЁёіІїЇєЄ°ωΩ·⁻¹/\"″]{0,8})")
 RANGE_SEP_RE = re.compile(r"(?<=\d)\s*[-–—−]\s*(?=\d)")
 MAX_PICK_FIELDS = frozenset({"no_load_speed_rpm"})
 
@@ -120,9 +145,8 @@ def canonical_string(s: str) -> str:
 BOOL_TRUE = {"yes", "так", "да", "ja", "tak", "true", "1", "included", "в комплекті", "в комплекте"}
 BOOL_FALSE = {"no", "ні", "нет", "nein", "nie", "false", "0", "not included", "without", "без", "solo", "body only", "bare tool"}
 
-ENUMS = {
-    "motor_type": {"brushless": ["brushless", "безщітковий", "бесщеточный", "bürstenlos", "bl"], "brushed": ["brushed", "щітковий", "щеточный", "bürsten"]},
-}
+ENUMS: dict[str, dict[str, list[str]]] = dict(get_ontology().enums)
+ENUMS.setdefault("motor_type", {"brushless": ["brushless", "безщітковий", "бесщеточный", "bürstenlos", "bl"], "brushed": ["brushed", "щітковий", "щеточный", "bürsten"]})
 
 
 def normalize_value(raw: str, spec: AttrSpec) -> tuple[Any, str | None] | None:

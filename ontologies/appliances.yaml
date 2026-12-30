@@ -1,0 +1,113 @@
+id: "home/appliances"
+extends: "core"
+path:
+  - "home"
+  - "appliances"
+keywords:
+  - "refrigerator"
+  - "fridge"
+  - "washing machine"
+  - "dishwasher"
+  - "vacuum cleaner"
+  - "air purifier"
+  - "microwave"
+  - "холодильник"
+  - "пральна машина"
+  - "посудомийна"
+  - "пилосос"
+  - "пылесос"
+  - "мікрохвильовка"
+variant_axes:
+  - "color"
+discriminative_fields:
+  - "power_consumption_w"
+  - "noise_level_db"
+  - "capacity_l"
+  - "energy_class"
+
+attributes:
+  - key: "power_consumption_w"
+    section: "attributes"
+    kind: "number"
+    unit: "W"
+    synonyms:
+      - "power"
+      - "power consumption"
+      - "rated power"
+      - "потужність"
+      - "споживана потужність"
+      - "мощность"
+      - "leistung"
+    tolerance: 0.02
+    range: [1, 20000]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "noise_level_db"
+    section: "attributes"
+    kind: "number"
+    unit: "dB"
+    synonyms:
+      - "noise level"
+      - "sound level"
+      - "рівень шуму"
+      - "уровень шума"
+      - "geräuschpegel"
+    tolerance: 0.03
+    range: [10, 120]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "noise level"
+      uk: "рівень шуму"
+      de: "Geräuschpegel"
+  - key: "capacity_l"
+    section: "attributes"
+    kind: "number"
+    unit: "L"
+    synonyms:
+      - "capacity"
+      - "volume"
+      - "total volume"
+      - "об'єм"
+      - "ємність"
+      - "объем"
+      - "fassungsvermögen"
+    tolerance: 0.02
+    range: [0.1, 2000]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "energy_class"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "energy class"
+      - "energy efficiency class"
+      - "клас енергоспоживання"
+      - "класс энергопотребления"
+      - "energieeffizienzklasse"
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "voltage_v"
+    section: "attributes"
+    kind: "number"
+    unit: "V"
+    synonyms:
+      - "voltage"
+      - "input voltage"
+      - "напруга"
+      - "напряжение"
+      - "spannung"
+    tolerance: 0.02
+    range: [5, 500]
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
+  - key: "cordless"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "cordless"
+      - "wireless"
+      - "акумуляторний"
+      - "бездротовий"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]

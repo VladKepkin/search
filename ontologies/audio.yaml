@@ -1,0 +1,139 @@
+id: "electronics/audio"
+extends: "electronics"
+path:
+  - "electronics"
+  - "audio"
+keywords:
+  - "headphones"
+  - "headset"
+  - "earbuds"
+  - "earphones"
+  - "airpods"
+  - "wh-1000"
+  - "xm5"
+  - "soundbar"
+  - "навушники"
+  - "наушники"
+  - "гарнітура"
+  - "саундбар"
+  - "kopfhörer"
+variant_axes:
+  - "color"
+discriminative_fields:
+  - "driver_size_mm"
+  - "impedance_ohm"
+  - "battery_life_h"
+  - "anc"
+
+attributes:
+  - key: "headphone_type"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "headphone type"
+      - "form factor"
+      - "design"
+      - "тип навушників"
+      - "конструкція"
+      - "bauform"
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "driver_size_mm"
+    section: "attributes"
+    kind: "number"
+    unit: "mm"
+    synonyms:
+      - "driver size"
+      - "driver diameter"
+      - "діаметр мембрани"
+      - "драйвер"
+      - "treibergröße"
+    tolerance: 0.02
+    range: [3, 200]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "impedance_ohm"
+    section: "attributes"
+    kind: "number"
+    unit: "ohm"
+    synonyms:
+      - "impedance"
+      - "nominal impedance"
+      - "імпеданс"
+      - "опір"
+      - "сопротивление"
+      - "impedanz"
+    tolerance: 0.02
+    range: [4, 2000]
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "impedance"
+      uk: "опір"
+      de: "Impedanz"
+  - key: "sensitivity_db"
+    section: "attributes"
+    kind: "number"
+    unit: "dB"
+    synonyms:
+      - "sensitivity"
+      - "чутливість"
+      - "чувствительность"
+      - "empfindlichkeit"
+    tolerance: 0.02
+    range: [50, 150]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "frequency_response"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "frequency response"
+      - "frequency range"
+      - "діапазон частот"
+      - "частотный диапазон"
+      - "frequenzgang"
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "anc"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "active noise cancellation"
+      - "noise cancelling"
+      - "anc"
+      - "активне шумозаглушення"
+      - "шумоподавление"
+      - "geräuschunterdrückung"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "battery_life_h"
+    section: "attributes"
+    kind: "number"
+    unit: "h"
+    synonyms:
+      - "battery life"
+      - "playback time"
+      - "час роботи"
+      - "автономність"
+      - "время работы"
+      - "akkulaufzeit"
+    tolerance: 0.05
+    range: [0.5, 500]
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "battery life"
+      uk: "час роботи"
+      de: "Akkulaufzeit"
+  - key: "codec"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "audio codec"
+      - "bluetooth codec"
+      - "supported codecs"
+      - "кодеки"
+      - "аудіокодек"
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
