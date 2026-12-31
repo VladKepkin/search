@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PTE Workbench: Product Truth Engine</title>
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Перейти до основного вмісту</a>
 
   <header class="topbar" role="banner">
     <div class="topbar-brand">
-      <img src="./favicon.svg" alt="" width="28" height="28" class="brand-icon">
+      <img src="/static/favicon.svg" alt="" width="28" height="28" class="brand-icon">
       <div class="brand-text">
         <span class="brand-title">PTE Workbench</span>
         <span class="brand-sub">Інструмент верифікації характеристик</span>
@@ -36,6 +36,9 @@
 
     <div class="topbar-actions">
       <span id="health-badge" class="health-badge" title="Стан API">API: перевірка</span>
+      <button type="button" id="mcp-open-btn" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="mcp-modal">
+        MCP
+      </button>
       <button type="button" id="theme-toggle" class="btn btn-ghost btn-sm" aria-label="Перемкнути тему" aria-pressed="false">
         Темна тема
       </button>
@@ -254,9 +257,40 @@
     </section>
   </main>
 
+  <div id="mcp-modal" class="modal-backdrop" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="mcp-modal-title">
+      <div class="modal-header">
+        <div>
+          <h2 id="mcp-modal-title" class="modal-title">Підключення MCP-сервера</h2>
+          <p class="modal-subtitle">Установіть Product Truth Engine у вибраний ШІ-клієнт або скопіюйте JSON-конфігурацію.</p>
+        </div>
+        <button type="button" id="mcp-close-btn" class="btn btn-ghost btn-xs modal-close-btn" aria-label="Закрити">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="mcp-section">
+          <div class="mcp-section-head">
+            <h3 class="inspector-section-title">Клієнти MCP</h3>
+            <button type="button" id="mcp-refresh-btn" class="btn btn-ghost btn-xs">Оновити</button>
+          </div>
+          <ul id="mcp-targets-list" class="mcp-targets-list">
+            <li class="empty-hint">Завантаження статусу MCP...</li>
+          </ul>
+        </div>
+
+        <div class="mcp-section">
+          <div class="mcp-section-head">
+            <h3 class="inspector-section-title">JSON-сніпет для ручного додавання</h3>
+            <button type="button" id="mcp-copy-snippet-btn" class="btn btn-secondary btn-xs">Копіювати JSON</button>
+          </div>
+          <pre id="mcp-snippet-code" class="yaml-block">{}</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
   <div id="chart-tooltip" class="chart-tooltip" role="tooltip" hidden></div>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

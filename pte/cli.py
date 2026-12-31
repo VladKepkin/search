@@ -4,9 +4,14 @@ Subcommands:
   pte resolve <name> ...   Single-product truth resolution (same as `pte <name> ...`)
   pte batch <file> ...     Batch enrichment from CSV / JSONL / XLSX
   pte serve ...            Start FastAPI HTTP & SSE server
+  pte app ...              Launch PTE Workbench desktop/browser app
   pte ontology ...         Inspect, validate, and review ontology candidates
   pte ledger ...           Inspect domain reliability ledger and query stats
   pte mcp ...              Run MCP stdio server
+  pte install-mcp ...      Install PTE MCP server into AI clients
+  pte uninstall-mcp ...    Remove PTE MCP server from AI clients
+  pte install-desktop ...  Install Linux desktop entry and icon
+  pte doctor               Inspect Python, PTE, deps, MCP clients, and desktop entry
 """
 from __future__ import annotations
 
@@ -53,7 +58,19 @@ from .query import detect_brand
 from .serialize import to_document
 from .storage import create_storage
 
-SUBCOMMANDS = frozenset({"mcp", "serve", "batch", "ontology", "ledger", "resolve"})
+SUBCOMMANDS = frozenset({
+    "mcp",
+    "serve",
+    "app",
+    "batch",
+    "ontology",
+    "ledger",
+    "resolve",
+    "install-mcp",
+    "uninstall-mcp",
+    "install-desktop",
+    "doctor",
+})
 
 _MODE_BUDGETS = {
     "fast": Budget(max_rounds=1, max_pages=20, max_seconds=8, max_llm_calls=2),
@@ -629,6 +646,190 @@ def _cmd_ledger(argv: list[str]) -> int:
             pass
 
 
+def _expand_mcp_targets(raw_targets: list[str] | None, *, default_mode: str) -> list[str]:
+    from .install_mcp import MCP_TARGETS, detect_installed_targets
+
+    requested = raw_targets if raw_targets else [default_mode]
+    resolved: list[str] = []
+    for item in requested:
+        token = item.strip().lower()
+        if token == "auto":
+            expanded = detect_installed_targets()
+        elif token == "all":
+            expanded = list(MCP_TARGETS.keys())
+        elif token in MCP_TARGETS:
+            expanded = [token]
+        else:
+            supported = ", ".join(["auto", "all", *sorted(MCP_TARGETS)])
+            raise ValueError(f"Unknown MCP target: {item!r}. Supported: {supported}")
+        for t in expanded:
+            if t not in resolved:
+                resolved.append(t)
+    return resolved
+
+
+def _cmd_install_mcp(argv: list[str]) -> int:
+    from .install_mcp import (
+        DEFAULT_SERVER_NAME,
+        build_mcp_entry,
+        install_mcp_target,
+    )
+
+    ap = argparse.ArgumentParser(prog="pte install-mcp")
+    ap.add_argument(
+        "--target",
+        action="append",
+        dest="targets",
+        help="target client (auto, all, or specific: gemini, antigravity, claude-desktop, claude-code, cursor, codex)",
+    )
+    ap.add_argument("--name", default=DEFAULT_SERVER_NAME, help="MCP server name in client config")
+    ap.add_argument("--searxng-url", default=os.getenv("SEARXNG_URL"), help="SearXNG instance base URL")
+    ap.add_argument("--db", default=os.getenv("PTE_DATABASE_URL"), help="Database URL or SQLite path")
+    ap.add_argument("--offline", action="store_true", help="Disable live network fetching")
+    ap.add_argument("--fixtures", help="Path to fixture index.json")
+    ap.add_argument("--print", dest="print_snippet", action="store_true", help="Only print JSON snippet")
+    ap.add_argument("--dry-run", action="store_true", help="Preview changes without modifying config files")
+    ap.add_argument("--json", dest="as_json", action="store_true", help="Output result as JSON")
+    args = ap.parse_args(argv)
+
+    if args.print_snippet:
+        entry = build_mcp_entry(
+            server_name=args.name,
+            searxng_url=args.searxng_url,
+            db_url=args.db,
+            offline=args.offline,
+            fixtures=args.fixtures,
+        )
+        print(json.dumps({"mcpServers": {args.name: entry}}, indent=2, ensure_ascii=False))
+        return 0
+
+    try:
+        targets = _expand_mcp_targets(args.targets, default_mode="auto")
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    if not targets:
+        payload = {"results": [], "message": "No supported MCP clients detected on this system."}
+        if args.as_json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(payload["message"])
+        return 0
+
+    results = []
+    for target in targets:
+        res = install_mcp_target(
+            target,
+            server_name=args.name,
+            dry_run=args.dry_run,
+            searxng_url=args.searxng_url,
+            db_url=args.db,
+            offline=args.offline,
+            fixtures=args.fixtures,
+        )
+        results.append(res)
+
+    if args.as_json:
+        print(json.dumps({"results": results}, indent=2, ensure_ascii=False))
+    else:
+        for res in results:
+            backup_note = f" (backup: {res['backup_path']})" if res.get("backup_path") else ""
+            print(f"{res['label']}: {res['action']} -> {res['config_path']}{backup_note}")
+    return 0
+
+
+def _cmd_uninstall_mcp(argv: list[str]) -> int:
+    from .install_mcp import DEFAULT_SERVER_NAME, uninstall_mcp_target
+
+    ap = argparse.ArgumentParser(prog="pte uninstall-mcp")
+    ap.add_argument(
+        "--target",
+        action="append",
+        dest="targets",
+        help="target client (all, auto, or specific: gemini, antigravity, claude-desktop, claude-code, cursor, codex)",
+    )
+    ap.add_argument("--name", default=DEFAULT_SERVER_NAME, help="MCP server name in client config")
+    ap.add_argument("--dry-run", action="store_true", help="Preview removals without modifying config files")
+    ap.add_argument("--json", dest="as_json", action="store_true", help="Output result as JSON")
+    args = ap.parse_args(argv)
+
+    try:
+        targets = _expand_mcp_targets(args.targets, default_mode="all")
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    results = [
+        uninstall_mcp_target(target, server_name=args.name, dry_run=args.dry_run)
+        for target in targets
+    ]
+    if args.as_json:
+        print(json.dumps({"results": results}, indent=2, ensure_ascii=False))
+    else:
+        for res in results:
+            backup_note = f" (backup: {res['backup_path']})" if res.get("backup_path") else ""
+            print(f"{res['label']}: {res['action']} -> {res['config_path']}{backup_note}")
+    return 0
+
+
+def _cmd_install_desktop(argv: list[str]) -> int:
+    from .install_mcp import install_desktop_entry
+
+    ap = argparse.ArgumentParser(prog="pte install-desktop")
+    ap.add_argument("--offline", action="store_true", help="Launch Workbench in offline mode")
+    ap.add_argument("--fixtures", help="Path to fixture index.json")
+    ap.add_argument("--searxng-url", default=os.getenv("SEARXNG_URL"), help="SearXNG instance base URL")
+    ap.add_argument("--json", dest="as_json", action="store_true", help="Output result as JSON")
+    args = ap.parse_args(argv)
+
+    res = install_desktop_entry(
+        offline=args.offline,
+        fixtures=args.fixtures,
+        searxng_url=args.searxng_url,
+    )
+    if args.as_json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif not res.get("supported"):
+        print(res.get("reason") or "Desktop entry is not supported on this platform.", file=sys.stderr)
+        return 1
+    else:
+        icon_note = f", icon: {res['icon_file']}" if res.get("icon_installed") else ""
+        print(f"Installed desktop entry: {res['desktop_file']}{icon_note}")
+    return 0
+
+
+def _cmd_doctor(argv: list[str]) -> int:
+    from .install_mcp import run_doctor
+
+    ap = argparse.ArgumentParser(prog="pte doctor")
+    ap.add_argument("--json", dest="as_json", action="store_true", help="Output report as JSON")
+    args = ap.parse_args(argv)
+
+    report = run_doctor()
+    if args.as_json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
+    py = report["python"]
+    print(f"PTE: v{report['pte_version']}")
+    print(f"Python: {py['version']} ({py['platform']}) - {py['executable']}")
+
+    print("\nOptional dependencies:")
+    for group, info in report["optional_deps"].items():
+        status = "OK" if info["installed"] else f"missing ({', '.join(info['missing'])})"
+        print(f"  {group:10s} {status}")
+
+    print("\nMCP clients:")
+    for client in report["mcp_clients"]:
+        state = "connected" if client["installed"] else ("detected" if client["detected"] else "not found")
+        print(f"  {client['label']:16s} {state:10s} {client['config_path']}")
+
+    desk = report["desktop_entry"]
+    print(f"\nDesktop entry: {'installed' if desk['installed'] else 'not installed'} ({desk['path']})")
+    return 0
+
+
 def main(argv=None):
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] in SUBCOMMANDS:
@@ -638,6 +839,9 @@ def main(argv=None):
             return mcp_main(rest)
         if cmd == "serve":
             return _cmd_serve(rest)
+        if cmd == "app":
+            from .launcher import main as app_main
+            return app_main(rest)
         if cmd == "batch":
             return _cmd_batch(rest)
         if cmd == "ontology":
@@ -646,6 +850,14 @@ def main(argv=None):
             return _cmd_ledger(rest)
         if cmd == "resolve":
             return _cmd_resolve(rest)
+        if cmd == "install-mcp":
+            return _cmd_install_mcp(rest)
+        if cmd == "uninstall-mcp":
+            return _cmd_uninstall_mcp(rest)
+        if cmd == "install-desktop":
+            return _cmd_install_desktop(rest)
+        if cmd == "doctor":
+            return _cmd_doctor(rest)
     return _cmd_resolve(raw_argv)
 
 

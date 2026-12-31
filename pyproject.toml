@@ -22,14 +22,19 @@ vision = ["zxing-cpp>=2.2", "Pillow>=10"]
 api = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "python-multipart>=0.0.9"]
 batch = ["openpyxl>=3.1"]
 postgres = ["psycopg[binary]>=3.1"]
+all = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "python-multipart>=0.0.9", "openpyxl>=3.1", "curl-cffi>=0.7", "zxing-cpp>=2.2", "Pillow>=10"]
 dev = ["pytest>=8", "fpdf2>=2.7"]
 
 [project.scripts]
 pte = "pte.cli:main"
 pte-mcp = "pte.mcp_server:main"
+pte-app = "pte.launcher:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["pte*"]
 
 [tool.setuptools.package-data]
 pte = ["web/*"]

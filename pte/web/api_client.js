@@ -313,4 +313,16 @@ export const api = {
     });
     return `/batch/${encodeURIComponent(jobId)}/export?${params.toString()}`;
   },
+
+  getMcpStatus() {
+    return fetchJson("/mcp/status");
+  },
+
+  installMcpTarget(target, action) {
+    return fetchJson("/mcp/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target, action }),
+    });
+  },
 };

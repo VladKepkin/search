@@ -60,6 +60,11 @@ def test_web_ui_static_serving_and_offline_security(tmp_path: Path) -> None:
             assert "text/html" in resp.headers.get("content-type", "")
             assert "PTE Workbench" in resp.text
 
+            import re
+            for attr_url in re.findall(r'(?:href|src)="([^"#][^"]*)"', resp.text):
+                r_ref = await client.get(attr_url)
+                assert r_ref.status_code == 200, f"Asset {attr_url} referenced in index.html returned {r_ref.status_code}"
+
             static_assets = [
                 "/static/app.js",
                 "/static/styles.css",

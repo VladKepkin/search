@@ -6,6 +6,59 @@
 ![pytest](https://img.shields.io/badge/tested_with-pytest-0A9EDC?logo=pytest&logoColor=white)
 ![JSON Schema](https://img.shields.io/badge/output-JSON_Schema-000000?logo=json&logoColor=white)
 
+## Встановлення в 1 клік
+
+### Варіант 1: Тільки MCP (для Gemini CLI, Antigravity, Claude, Cursor, Codex)
+
+```bash
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/VladKepkin/search/main/install-mcp.sh | bash
+# або локально: ./install-mcp.sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/VladKepkin/search/main/install-mcp.ps1 | iex
+```
+
+### Варіант 2: Повна програма (PTE Workbench + MCP + Batch)
+
+```bash
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/VladKepkin/search/main/install.sh | bash
+# або з клонованого репо:
+./install.sh          # .[api,batch]
+./install.sh --full   # .[api,batch,live,vision,llm]
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/VladKepkin/search/main/install.ps1 | iex
+```
+
+**Запуск як програми:**
+
+```bash
+pte-app       # або ярлик «PTE Workbench» на Робочому столі / у меню програм
+pte serve     # локальний веб-інтерфейс та API
+```
+
+**Імпорт MCP в 1 клік:**
+
+```bash
+pte install-mcp --target gemini          # також: antigravity, claude-desktop, cursor, codex, auto
+```
+
+Або через кнопку **`MCP`** прямо в інтерфейсі Workbench.
+
+**Діагностика:**
+
+```bash
+pte doctor
+```
+
+---
+
 Given a product name, PTE collects as much data as possible about **that exact product**, resolves conflicts between sources, and returns clean JSON in which every field carries evidence (provenance), a confidence value and a verification status.
 
 PTE does not search and paraphrase; it **establishes facts**. Every value goes through identifier anchoring, entity matching, independent source voting, hard constraints and an abstain policy. If a fact cannot be proven, the system returns `unknown` together with its candidates instead of a plausible guess.

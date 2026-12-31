@@ -31,6 +31,14 @@ from .connectors import ConnectorRegistry, FixtureConnector, build_live_connecto
 from .events import PipelineEvent
 from .extract.llm import LLMExtractor
 from .fetch import Fetcher
+from .install_mcp import (
+    DEFAULT_SERVER_NAME,
+    MCP_TARGETS,
+    build_mcp_entry,
+    get_mcp_status,
+    install_mcp_target,
+    uninstall_mcp_target,
+)
 from .models import Output
 from .ontology import (
     get_category,
@@ -1570,5 +1578,66 @@ def create_app(
         schema["keywords"] = list(cat_def.keywords)
         schema["discriminative_fields"] = list(cat_def.discriminative_fields)
         return schema
+
+    @app.get("/mcp/status")
+    async def mcp_status_endpoint() -> dict[str, Any]:
+        entry = build_mcp_entry(
+            server_name=DEFAULT_SERVER_NAME,
+            searxng_url=cfg.searxng_url,
+            db_url=cfg.db_url,
+            offline=cfg.offline,
+            fixtures=cfg.fixtures_path,
+        )
+        return {
+            "targets": get_mcp_status(),
+            "snippet": {"mcpServers": {DEFAULT_SERVER_NAME: entry}},
+        }
+
+    @app.post("/mcp/install")
+    async def mcp_install_endpoint(request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {_sanitize_error(exc)}") from exc
+        if not isinstance(body, Mapping):
+            raise HTTPException(status_code=422, detail="JSON body must be an object")
+
+        target = str(body.get("target") or "").strip()
+        if target not in MCP_TARGETS:
+            supported = ", ".join(sorted(MCP_TARGETS))
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unknown MCP target '{target}'. Supported: {supported}",
+            )
+
+        action = str(body.get("action") or "").strip().lower()
+        if action not in ("install", "uninstall"):
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid 'action'. Must be 'install' or 'uninstall'.",
+            )
+
+        try:
+            if action == "install":
+                res = install_mcp_target(
+                    target,
+                    server_name=DEFAULT_SERVER_NAME,
+                    searxng_url=cfg.searxng_url,
+                    db_url=cfg.db_url,
+                    offline=cfg.offline,
+                    fixtures=cfg.fixtures_path,
+                )
+            else:
+                res = uninstall_mcp_target(
+                    target,
+                    server_name=DEFAULT_SERVER_NAME,
+                )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=_sanitize_error(exc)) from exc
+
+        return {
+            "result": res,
+            "targets": get_mcp_status(),
+        }
 
     return app

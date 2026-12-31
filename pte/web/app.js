@@ -42,6 +42,13 @@ const state = {
 
 // DOM references
 const themeToggleBtn = document.getElementById("theme-toggle");
+const mcpOpenBtn = document.getElementById("mcp-open-btn");
+const mcpModal = document.getElementById("mcp-modal");
+const mcpCloseBtn = document.getElementById("mcp-close-btn");
+const mcpRefreshBtn = document.getElementById("mcp-refresh-btn");
+const mcpTargetsList = document.getElementById("mcp-targets-list");
+const mcpSnippetCode = document.getElementById("mcp-snippet-code");
+const mcpCopySnippetBtn = document.getElementById("mcp-copy-snippet-btn");
 const healthBadge = document.getElementById("health-badge");
 const toastContainer = document.getElementById("toast-container");
 const chartTooltip = document.getElementById("chart-tooltip");
@@ -231,6 +238,10 @@ document.addEventListener("keydown", (e) => {
   }
 
   if (e.key === "Escape") {
+    if (mcpModal && !mcpModal.hidden) {
+      closeMcpModal();
+      return;
+    }
     inspector.closeDrawer();
     return;
   }
@@ -955,6 +966,142 @@ downloadJsonBtn.addEventListener("click", () => {
     fname,
     "application/json;charset=utf-8"
   );
+});
+
+// MCP Modal
+let lastMcpSnippetText = "{}";
+let mcpBusyTarget = null;
+
+function renderMcpTargets(targets) {
+  if (!mcpTargetsList) return;
+  const list = Array.isArray(targets) ? targets : [];
+  if (!list.length) {
+    mcpTargetsList.innerHTML = '<li class="empty-hint">Підтримуваних клієнтів MCP не знайдено.</li>';
+    return;
+  }
+  mcpTargetsList.innerHTML = list
+    .map((item) => {
+      const target = String(item.target || "");
+      const label = String(item.label || target);
+      const installed = Boolean(item.installed);
+      const detected = Boolean(item.detected);
+      const cfgPath = String(item.config_path || "");
+      const isBusy = mcpBusyTarget === target;
+      const action = installed ? "uninstall" : "install";
+      const btnLabel = isBusy ? "Збереження..." : installed ? "Відключити" : "Підключити";
+      const btnClass = installed ? "btn btn-danger btn-xs" : "btn btn-primary btn-xs";
+      return `
+        <li class="mcp-target-row">
+          <div class="mcp-target-info">
+            <div class="mcp-target-title-row">
+              <span class="mcp-target-label">${escapeHtml(label)}</span>
+              <span class="badge ${installed ? "badge-verified" : "badge-neutral"}">${
+                installed ? "Підключено" : "Не підключено"
+              }</span>
+              ${detected ? '<span class="badge badge-single_source">Знайдено</span>' : ""}
+            </div>
+            <span class="mono-meta mcp-target-path">${escapeHtml(cfgPath)}</span>
+          </div>
+          <button
+            type="button"
+            class="${btnClass}"
+            data-mcp-target="${escapeHtml(target)}"
+            data-mcp-action="${action}"
+            ${isBusy ? "disabled" : ""}
+          >${escapeHtml(btnLabel)}</button>
+        </li>
+      `;
+    })
+    .join("");
+
+  mcpTargetsList.querySelectorAll("button[data-mcp-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-mcp-target");
+      const action = btn.getAttribute("data-mcp-action");
+      handleMcpToggle(target, action);
+    });
+  });
+}
+
+async function loadMcpStatus() {
+  if (!mcpTargetsList) return;
+  mcpTargetsList.innerHTML = '<li class="empty-hint">Завантаження статусу MCP...</li>';
+  try {
+    const data = await api.getMcpStatus();
+    renderMcpTargets(data?.targets || []);
+    const snippetObj = data?.snippet || {};
+    lastMcpSnippetText = JSON.stringify(snippetObj, null, 2);
+    if (mcpSnippetCode) {
+      mcpSnippetCode.textContent = lastMcpSnippetText;
+    }
+  } catch (err) {
+    mcpTargetsList.innerHTML = `<li class="empty-hint">Не вдалося завантажити статус MCP: ${escapeHtml(err.message)}</li>`;
+    notify(`Помилка MCP: ${err.message}`, "err");
+  }
+}
+
+async function handleMcpToggle(target, action) {
+  if (!target || (action !== "install" && action !== "uninstall")) return;
+  mcpBusyTarget = target;
+  try {
+    const resp = await api.installMcpTarget(target, action);
+    const label = resp?.result?.label || target;
+    mcpBusyTarget = null;
+    renderMcpTargets(resp?.targets || []);
+    if (action === "install") {
+      notify(`MCP підключено для ${label}.`, "ok");
+    } else {
+      notify(`MCP відключено для ${label}.`, "warn");
+    }
+  } catch (err) {
+    mcpBusyTarget = null;
+    notify(`Не вдалося змінити конфігурацію MCP: ${err.message}`, "err");
+    loadMcpStatus();
+  }
+}
+
+function openMcpModal() {
+  if (!mcpModal) return;
+  mcpModal.hidden = false;
+  loadMcpStatus();
+  mcpCloseBtn?.focus();
+}
+
+function closeMcpModal() {
+  if (!mcpModal) return;
+  mcpModal.hidden = true;
+  mcpOpenBtn?.focus();
+}
+
+mcpOpenBtn?.addEventListener("click", openMcpModal);
+mcpCloseBtn?.addEventListener("click", closeMcpModal);
+mcpRefreshBtn?.addEventListener("click", loadMcpStatus);
+mcpModal?.addEventListener("click", (e) => {
+  if (e.target === mcpModal) {
+    closeMcpModal();
+  }
+});
+
+mcpCopySnippetBtn?.addEventListener("click", async () => {
+  const text = lastMcpSnippetText || "{}";
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    notify("JSON-сніпет скопійовано.", "ok");
+  } catch (err) {
+    notify(`Не вдалося скопіювати JSON: ${err.message}`, "err");
+  }
 });
 
 // Init
