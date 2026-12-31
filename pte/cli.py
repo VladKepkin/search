@@ -34,6 +34,7 @@ from .batch import (
     write_enriched_jsonl,
     write_enriched_xlsx,
 )
+from .calibration import IsotonicCalibrator
 from .connectors import ConnectorRegistry, FixtureConnector, build_live_connectors
 from .extract.llm import LLMExtractor
 from .fetch import Fetcher
@@ -100,7 +101,18 @@ def build(args) -> tuple[ConnectorRegistry, Fetcher, DomainPolicy]:
     return reg, fetcher, policy
 
 
-def _build_pipeline(reg, fetcher, *, llm, budget, policy, enable_judge, storage=None, pkg_ttl=None):
+def _build_pipeline(
+    reg,
+    fetcher,
+    *,
+    llm,
+    budget,
+    policy,
+    enable_judge,
+    storage=None,
+    pkg_ttl=None,
+    calibrator=None,
+):
     sig = inspect.signature(Pipeline.__init__)
     params = sig.parameters
     kw: dict[str, Any] = {
@@ -111,10 +123,15 @@ def _build_pipeline(reg, fetcher, *, llm, budget, policy, enable_judge, storage=
     }
     if storage is not None and "storage" in params:
         kw["storage"] = storage
-    if pkg_ttl is not None and "config" in params:
+    if (pkg_ttl is not None or calibrator is not None) and "config" in params:
         try:
             from .pipeline import PipelineConfig  # type: ignore[attr-defined]
-            kw["config"] = PipelineConfig(pkg_ttl_seconds=pkg_ttl)
+            pcfg_kw: dict[str, Any] = {}
+            if pkg_ttl is not None:
+                pcfg_kw["pkg_ttl_seconds"] = pkg_ttl
+            if calibrator is not None:
+                pcfg_kw["calibrator"] = calibrator
+            kw["config"] = PipelineConfig(**pcfg_kw)
         except ImportError:
             pass
     return Pipeline(reg, fetcher, **kw)
@@ -165,10 +182,16 @@ def _cmd_resolve(argv: list[str]) -> int:
     ap.add_argument("--js-fallback", action="store_true", help="enable Playwright JS rendering fallback for SPA pages")
     ap.add_argument("--pdf-engine", choices=["pdfplumber", "docling", "auto"], default="pdfplumber", help="PDF extraction engine")
     ap.add_argument("--judge", action="store_true", help="adjudicate unresolved field conflicts with LLM judge")
+    ap.add_argument("--calibration", default=os.getenv("PTE_CALIBRATION"), help="path to saved IsotonicCalibrator JSON")
     args = ap.parse_args(argv)
 
     budget = _MODE_BUDGETS[args.mode]
     reg, fetcher, policy = build(args)
+    calibrator = None
+    if args.calibration:
+        cal_p = Path(args.calibration).expanduser()
+        if cal_p.is_file():
+            calibrator = IsotonicCalibrator.load(cal_p)
     llm = LLMExtractor(
         provider="none" if args.no_llm else args.llm_provider,
         model=args.llm_model,
@@ -190,6 +213,7 @@ def _cmd_resolve(argv: list[str]) -> int:
                     enable_judge=args.judge,
                     storage=storage,
                     pkg_ttl=args.pkg_ttl,
+                    calibrator=calibrator,
                 )
                 return await _run_pipeline(
                     p,
@@ -235,6 +259,8 @@ def _cmd_serve(argv: list[str]) -> int:
     ap.add_argument("--cache", default=os.getenv("PTE_CACHE", ".pte_cache"))
     ap.add_argument("--policy", default=os.getenv("PTE_DOMAIN_POLICY"))
     ap.add_argument("--ontology-dir", default=os.getenv("PTE_ONTOLOGY_DIR"))
+    ap.add_argument("--calibration", default=os.getenv("PTE_CALIBRATION"), help="path to saved IsotonicCalibrator JSON")
+    ap.add_argument("--golden-export", default=os.getenv("PTE_GOLDEN_EXPORT"), help="path to golden JSONL export file")
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--fixtures")
     ap.add_argument("--searxng-url", default=os.getenv("SEARXNG_URL"))
@@ -259,6 +285,8 @@ def _cmd_serve(argv: list[str]) -> int:
         "db_url": args.db,
         "policy_path": args.policy,
         "ontology_dir": args.ontology_dir,
+        "calibration_path": args.calibration,
+        "golden_export_path": args.golden_export,
         "offline": args.offline,
         "fixtures_path": args.fixtures,
         "searxng_url": args.searxng_url,

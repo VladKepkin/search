@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="uk" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PTE Workbench: Product Truth Engine</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Перейти до основного вмісту</a>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-brand">
+      <img src="./favicon.svg" alt="" width="28" height="28" class="brand-icon">
+      <div class="brand-text">
+        <span class="brand-title">PTE Workbench</span>
+        <span class="brand-sub">Інструмент верифікації характеристик</span>
+      </div>
+    </div>
+
+    <nav class="tab-nav" role="tablist" aria-label="Розділи інтерфейсу">
+      <button type="button" role="tab" id="tab-btn-resolve" class="tab-btn" data-tab="resolve" aria-selected="true" aria-controls="panel-resolve">
+        Пошук і верифікація
+      </button>
+      <button type="button" role="tab" id="tab-btn-batch" class="tab-btn" data-tab="batch" aria-selected="false" aria-controls="panel-batch">
+        Пакетна обробка
+      </button>
+      <button type="button" role="tab" id="tab-btn-quality" class="tab-btn" data-tab="quality" aria-selected="false" aria-controls="panel-quality">
+        Якість
+      </button>
+      <button type="button" role="tab" id="tab-btn-ontology" class="tab-btn" data-tab="ontology" aria-selected="false" aria-controls="panel-ontology">
+        Онтологія
+      </button>
+    </nav>
+
+    <div class="topbar-actions">
+      <span id="health-badge" class="health-badge" title="Стан API">API: перевірка</span>
+      <button type="button" id="theme-toggle" class="btn btn-ghost btn-sm" aria-label="Перемкнути тему" aria-pressed="false">
+        Темна тема
+      </button>
+    </div>
+  </header>
+
+  <main id="main-content" class="app-main">
+    <!-- TAB 1: RESOLVE -->
+    <section id="panel-resolve" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-resolve">
+      <div class="resolve-layout">
+        <!-- Left / History sidebar -->
+        <aside class="history-pane" aria-label="Історія прогонів">
+          <div class="pane-header">
+            <h2 class="pane-title">Історія прогонів</h2>
+            <button type="button" id="runs-refresh-btn" class="btn btn-ghost btn-xs" title="Оновити список">Оновити</button>
+          </div>
+          <div class="history-filter">
+            <label for="runs-search" class="sr-only">Фільтр історії</label>
+            <input type="search" id="runs-search" class="input input-sm" placeholder="Фільтр запитів...">
+          </div>
+          <ul id="runs-list" class="runs-list" aria-live="polite">
+            <li class="empty-hint">Завантаження історії...</li>
+          </ul>
+        </aside>
+
+        <!-- Center Workbench -->
+        <div class="resolve-center">
+          <form id="resolve-form" class="search-card" autocomplete="off">
+            <div class="search-row">
+              <label for="query-input" class="sr-only">Назва товару або модель</label>
+              <div class="search-input-wrap">
+                <input
+                  type="text"
+                  id="query-input"
+                  class="input input-lg"
+                  placeholder="Введіть назву товару, модель або GTIN (натисніть /)"
+                  required
+                >
+                <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+              </div>
+              <button type="submit" id="resolve-submit-btn" class="btn btn-primary btn-lg">Перевірити</button>
+              <button type="button" id="resolve-cancel-btn" class="btn btn-danger btn-lg" hidden>Скасувати</button>
+            </div>
+
+            <div class="preset-row" aria-label="Швидкі пресети">
+              <span class="meta-label">Пресети:</span>
+              <button type="button" class="chip-btn preset-btn" data-query="Bosch GSR 12V-35 FC">Bosch GSR 12V-35 FC</button>
+              <button type="button" class="chip-btn preset-btn" data-query="Apple iPhone 15 Pro 256 GB (EU)">Apple iPhone 15 Pro 256 GB (EU)</button>
+              <button type="button" class="chip-btn preset-btn" data-query="Lenovo ThinkPad X1 Carbon Gen 12">Lenovo ThinkPad X1 Carbon Gen 12</button>
+            </div>
+
+            <div class="controls-row">
+              <div class="control-group">
+                <label for="mode-select" class="field-label">Режим</label>
+                <select id="mode-select" class="select select-sm">
+                  <option value="fast">fast (швидкий)</option>
+                  <option value="standard" selected>standard (базовий)</option>
+                  <option value="deep">deep (глибокий)</option>
+                  <option value="refresh">refresh (оновити PKG)</option>
+                </select>
+              </div>
+
+              <div class="control-group">
+                <label for="category-select" class="field-label">Категорія</label>
+                <select id="category-select" class="select select-sm">
+                  <option value="">Автовизначення</option>
+                </select>
+              </div>
+
+              <label class="toggle-label">
+                <input type="checkbox" id="use-pkg-toggle" checked>
+                <span>PKG-first</span>
+              </label>
+
+              <label class="toggle-label">
+                <input type="checkbox" id="judge-toggle">
+                <span>LLM Judge</span>
+              </label>
+
+              <button
+                type="button"
+                id="schema-toggle-btn"
+                class="btn btn-ghost btn-sm"
+                aria-expanded="false"
+                aria-controls="schema-panel"
+              >
+                Schema-on-Demand
+              </button>
+            </div>
+
+            <div id="schema-panel" class="schema-panel" hidden>
+              <label for="schema-input" class="field-label">
+                Власні поля для Schema-on-Demand (через кому, новий рядок або JSON-масив):
+              </label>
+              <textarea
+                id="schema-input"
+                class="textarea"
+                rows="3"
+                placeholder="max_torque_nm, chuck_size_mm, battery_voltage_v"
+              ></textarea>
+            </div>
+          </form>
+
+          <!-- Live Pipeline Rail & Timeline -->
+          <section id="pipeline-status-card" class="card pipeline-card" aria-label="Стан пайплайну">
+            <div class="pipeline-top">
+              <div class="stage-rail" id="stage-rail" aria-label="Стадії R0–R6">
+                <span class="stage-step" data-stage="R0">R0</span>
+                <span class="stage-step" data-stage="R1">R1</span>
+                <span class="stage-step" data-stage="R2">R2</span>
+                <span class="stage-step" data-stage="R3">R3</span>
+                <span class="stage-step" data-stage="R4">R4</span>
+                <span class="stage-step" data-stage="R5">R5</span>
+                <span class="stage-step" data-stage="R6">R6</span>
+              </div>
+              <div class="pipeline-metrics">
+                <span id="run-id-label" class="mono-meta">Очікування запуску</span>
+                <span id="pkg-hit-badge" class="badge badge-neutral" hidden>PKG HIT</span>
+                <span id="closed-counter" class="metric-pill tabular">Закрито полів: 0 / 0</span>
+              </div>
+            </div>
+
+            <details id="timeline-details" class="timeline-details">
+              <summary class="timeline-summary">
+                <span>Таймлайн раундів і відхилених сторінок</span>
+                <span id="timeline-count" class="tabular meta-label">0 подій</span>
+              </summary>
+              <div id="timeline-body" class="timeline-body">
+                <p class="empty-hint">Події з'являться після запуску перевірки або відкриття прогону з історії.</p>
+              </div>
+            </details>
+          </section>
+
+          <!-- Results Table -->
+          <section class="card results-card" aria-label="Результати верифікації">
+            <div class="results-toolbar">
+              <div class="filter-chips" role="group" aria-label="Фільтр статусів">
+                <button type="button" class="chip-btn is-active" data-status-filter="all">Усі <span class="tabular" id="cnt-all">0</span></button>
+                <button type="button" class="chip-btn" data-status-filter="verified">verified <span class="tabular" id="cnt-verified">0</span></button>
+                <button type="button" class="chip-btn" data-status-filter="single_source">single_source <span class="tabular" id="cnt-single_source">0</span></button>
+                <button type="button" class="chip-btn" data-status-filter="conflict">conflict <span class="tabular" id="cnt-conflict">0</span></button>
+                <button type="button" class="chip-btn" data-status-filter="unknown">unknown <span class="tabular" id="cnt-unknown">0</span></button>
+              </div>
+              <div class="results-actions">
+                <button type="button" id="export-golden-btn" class="btn btn-secondary btn-sm" disabled>Експорт у golden.jsonl</button>
+                <button type="button" id="download-json-btn" class="btn btn-secondary btn-sm" disabled>Завантажити JSON</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table id="results-table" class="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Розділ / Поле</th>
+                    <th scope="col">Значення</th>
+                    <th scope="col">Статус</th>
+                    <th scope="col" class="num-col">Впевненість</th>
+                    <th scope="col" class="num-col">Джерела</th>
+                  </tr>
+                </thead>
+                <tbody id="results-tbody">
+                  <tr>
+                    <td colspan="5" class="empty-cell">Введіть запит, виберіть пресет або відкрийте попередній прогін із історії.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="table-hint">Навігація клавіатурою: ↑ / ↓ для вибору рядка, Enter для відкриття інспектора доказів.</p>
+          </section>
+        </div>
+
+        <!-- Right Evidence Inspector Drawer -->
+        <aside id="evidence-drawer" class="inspector-drawer" aria-label="Інспектор доказів">
+          <div class="pane-header">
+            <h2 class="pane-title">Інспектор доказів</h2>
+            <button type="button" id="inspector-close-btn" class="btn btn-ghost btn-xs" aria-label="Закрити інспектор">Закрити</button>
+          </div>
+          <div id="inspector-body" class="inspector-body">
+            <p class="empty-hint">Оберіть поле в таблиці результатів, щоб переглянути незалежні кластери джерел, фрагменти тексту та кандидатів.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: BATCH -->
+    <section id="panel-batch" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-batch" hidden>
+      <div id="batch-container" class="section-stack"></div>
+    </section>
+
+    <!-- TAB 3: QUALITY -->
+    <section id="panel-quality" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-quality" hidden>
+      <div id="quality-container" class="section-stack"></div>
+    </section>
+
+    <!-- TAB 4: ONTOLOGY -->
+    <section id="panel-ontology" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ontology" hidden>
+      <div class="ontology-layout">
+        <aside class="card ontology-sidebar" aria-label="Категорії онтології">
+          <div class="pane-header">
+            <h2 class="pane-title">Категорії</h2>
+            <span id="ontology-version-badge" class="badge badge-neutral">v?</span>
+          </div>
+          <div class="history-filter">
+            <label for="ontology-search" class="sr-only">Пошук категорій</label>
+            <input type="search" id="ontology-search" class="input input-sm" placeholder="Пошук категорії...">
+          </div>
+          <ul id="ontology-list" class="runs-list">
+            <li class="empty-hint">Завантаження онтології...</li>
+          </ul>
+        </aside>
+
+        <div class="card ontology-detail" id="ontology-detail">
+          <p class="empty-hint">Виберіть категорію зліва для перегляду атрибутів, одиниць, синонімів і осей варіантів.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+  <div id="chart-tooltip" class="chart-tooltip" role="tooltip" hidden></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

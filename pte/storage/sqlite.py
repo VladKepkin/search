@@ -373,20 +373,115 @@ class SQLiteStorage:
         self,
         *,
         product_id: str | None = None,
+        category: str | None = None,
+        query_substr: str | None = None,
         limit: int = 50,
     ) -> list[RunRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if product_id is not None:
+            clauses.append("r.product_id = ?")
+            params.append(product_id)
+        if category is not None and category.strip():
+            cat = category.strip()
+            cat_tok = f'%"{cat}"%'
+            clauses.append(
+                "(LOWER(COALESCE(p.category, '')) = LOWER(?) "
+                "OR LOWER(r.trace_json) LIKE LOWER(?) "
+                "OR LOWER(r.doc_json) LIKE LOWER(?))"
+            )
+            params.extend([cat, cat_tok, cat_tok])
+        if query_substr is not None and query_substr.strip():
+            pat = f"%{query_substr.strip()}%"
+            clauses.append(
+                "(LOWER(r.query) LIKE LOWER(?) "
+                "OR LOWER(COALESCE(p.canonical_name, '')) LIKE LOWER(?) "
+                "OR LOWER(COALESCE(p.brand, '')) LIKE LOWER(?) "
+                "OR LOWER(COALESCE(p.model, '')) LIKE LOWER(?))"
+            )
+            params.extend([pat, pat, pat, pat])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, int(limit)))
         with self._lock:
-            if product_id is not None:
-                rows = self._conn.execute(
-                    "SELECT * FROM runs WHERE product_id = ? ORDER BY created_at DESC LIMIT ?",
-                    (product_id, max(1, int(limit))),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?",
-                    (max(1, int(limit)),),
-                ).fetchall()
+            rows = self._conn.execute(
+                f"""
+                SELECT r.* FROM runs r
+                LEFT JOIN products p ON p.product_id = r.product_id
+                {where}
+                ORDER BY r.created_at DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
             return [_row_to_run(r) for r in rows]
+
+    def update_run_doc(
+        self,
+        run_id: str,
+        doc_json: str,
+        *,
+        product_id: str | None = None,
+        verified_count: int | None = None,
+        conflict_count: int | None = None,
+        unknown_count: int | None = None,
+        trace_json: str | None = None,
+    ) -> RunRecord | None:
+        sets = ["doc_json = ?"]
+        params: list[Any] = [doc_json]
+        if product_id is not None:
+            sets.append("product_id = ?")
+            params.append(product_id)
+        if verified_count is not None:
+            sets.append("verified_count = ?")
+            params.append(int(verified_count))
+        if conflict_count is not None:
+            sets.append("conflict_count = ?")
+            params.append(int(conflict_count))
+        if unknown_count is not None:
+            sets.append("unknown_count = ?")
+            params.append(int(unknown_count))
+        if trace_json is not None:
+            sets.append("trace_json = ?")
+            params.append(trace_json)
+        params.append(run_id)
+        with self._lock:
+            cur = self._conn.execute(
+                f"UPDATE runs SET {', '.join(sets)} WHERE run_id = ?",
+                params,
+            )
+            if cur.rowcount == 0:
+                return None
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            return _row_to_run(row) if row is not None else None
+
+    def get_dashboard_totals(self) -> dict[str, Any]:
+        with self._lock:
+            r_row = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS runs_count,
+                    COALESCE(AVG(duration_ms), 0.0) AS avg_duration_ms,
+                    COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,
+                    COALESCE(SUM(verified_count), 0) AS verified_total,
+                    COALESCE(SUM(conflict_count), 0) AS conflict_total,
+                    COALESCE(SUM(unknown_count), 0) AS unknown_total
+                FROM runs
+                """
+            ).fetchone()
+            p_row = self._conn.execute("SELECT COUNT(*) AS products_count FROM products").fetchone()
+        return {
+            "runs_count": int(r_row["runs_count"]) if r_row else 0,
+            "products_count": int(p_row["products_count"]) if p_row else 0,
+            "avg_duration_ms": float(r_row["avg_duration_ms"]) if r_row else 0.0,
+            "total_cost_usd": float(r_row["total_cost_usd"]) if r_row else 0.0,
+            "verified_total": int(r_row["verified_total"]) if r_row else 0,
+            "conflict_total": int(r_row["conflict_total"]) if r_row else 0,
+            "unknown_total": int(r_row["unknown_total"]) if r_row else 0,
+        }
 
     def load_ledger(
         self,

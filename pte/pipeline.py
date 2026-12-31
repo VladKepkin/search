@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from .calibration import apply_calibration_to_field
 from .connectors import WaybackConnector, target_wayback_domains
 from .connectors.base import ConnectorRegistry
 from .events import EventSink, RunTraceBuilder
@@ -113,6 +114,7 @@ class PipelineConfig:
     custom_schema: Any = None
     enable_judge: bool = False
     on_event: Any = None
+    calibrator: Any = None
 
 
 @dataclass
@@ -788,6 +790,8 @@ class Pipeline:
             if not norm_ecs:
                 continue
             rf = resolve_field(spec, norm_ecs, self.ledger, category, source_w)
+            if self.config.calibrator is not None:
+                rf = apply_calibration_to_field(rf, self.config.calibrator)
             if rf.status != "unknown":
                 resolved[ekey] = rf
         return resolved
@@ -1039,7 +1043,10 @@ class Pipeline:
                 pkg_entry = await self._find_pkg_entry(h, req_axes)
                 if pkg_entry is not None:
                     rec, latest_run = pkg_entry
-                    ts = _parse_iso_ts(latest_run.created_at or rec.updated_at)
+                    run_ts = _parse_iso_ts(latest_run.created_at)
+                    rec_ts = _parse_iso_ts(rec.updated_at)
+                    ts_candidates = [t for t in (run_ts, rec_ts) if t is not None]
+                    ts = max(ts_candidates) if ts_candidates else None
                     fresh = ts is not None and (time.time() - ts) <= self.config.pkg_ttl_seconds
                     if fresh:
                         try:
@@ -1189,7 +1196,14 @@ class Pipeline:
                             c.independence_cluster = clusters.get(c.url)
                         trace_builder.copy_clusters = {k: sorted(v) for k, v in cluster_reasons.items()}
                         source_w: dict[str, float] = {}
-                        new_fields = truth_discovery(raw_valid_claims, specs, self.ledger, h.category, weights_out=source_w)
+                        new_fields = truth_discovery(
+                            raw_valid_claims,
+                            specs,
+                            self.ledger,
+                            h.category,
+                            weights_out=source_w,
+                            calibrator=self.config.calibrator,
+                        )
                         prev_fields = {**prev_out.core, **prev_out.attributes}
                         merged_fields: dict[str, ResolvedField] = {}
                         for k in specs:
@@ -1373,7 +1387,14 @@ class Pipeline:
             for c in extra_claims:
                 c.independence_cluster = clusters.get(c.url)
             source_w = {}
-            fields = truth_discovery(claims, specs, self.ledger, h.category, weights_out=source_w)
+            fields = truth_discovery(
+                claims,
+                specs,
+                self.ledger,
+                h.category,
+                weights_out=source_w,
+                calibrator=self.config.calibrator,
+            )
             trace_builder.record_round(1, {"claims": len(claims), "pages": len(pages), "fields": {k: v.status for k, v in fields.items()}})
             await sink.emit("round_completed", {"round": 1, "fields": {k: v.status for k, v in fields.items()}}, stage="harvest")
             rounds = 1
@@ -1447,7 +1468,14 @@ class Pipeline:
                 for c in extra_claims:
                     c.independence_cluster = clusters.get(c.url)
                 source_w = {}
-                fields = truth_discovery(claims, specs, self.ledger, h.category, weights_out=source_w)
+                fields = truth_discovery(
+                    claims,
+                    specs,
+                    self.ledger,
+                    h.category,
+                    weights_out=source_w,
+                    calibrator=self.config.calibrator,
+                )
                 rounds += 1
                 conf = {k: f.confidence for k, f in fields.items()}
                 gain = sum(abs(conf[k] - prev_conf.get(k, 0.0)) for k in conf)
@@ -1479,6 +1507,9 @@ class Pipeline:
                     on_judged=_on_judged,
                 )
                 for fk, dec in pending_judged:
+                    if self.config.calibrator is not None and fk in fields and dec.get("decision") != "abstain":
+                        fields[fk] = apply_calibration_to_field(fields[fk], self.config.calibrator)
+                        dec = {**dec, "confidence": fields[fk].confidence}
                     trace_builder.record_judge(
                         fk,
                         dec.get("decision", "abstain"),

@@ -140,8 +140,24 @@ class PTEStorage(Protocol):
         self,
         *,
         product_id: str | None = None,
+        category: str | None = None,
+        query_substr: str | None = None,
         limit: int = 50,
     ) -> list[RunRecord]: ...
+
+    def update_run_doc(
+        self,
+        run_id: str,
+        doc_json: str,
+        *,
+        product_id: str | None = None,
+        verified_count: int | None = None,
+        conflict_count: int | None = None,
+        unknown_count: int | None = None,
+        trace_json: str | None = None,
+    ) -> RunRecord | None: ...
+
+    def get_dashboard_totals(self) -> dict[str, Any]: ...
 
     def load_ledger(
         self,

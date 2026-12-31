@@ -453,24 +453,130 @@ class PostgresStorage:
         self,
         *,
         product_id: str | None = None,
+        category: str | None = None,
+        query_substr: str | None = None,
         limit: int = 50,
     ) -> list[RunRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if product_id is not None:
+            clauses.append("r.product_id = %s")
+            params.append(product_id)
+        if category is not None and category.strip():
+            cat = category.strip()
+            cat_tok = f'%"{cat}"%'
+            clauses.append(
+                "(LOWER(COALESCE(p.category, '')) = LOWER(%s) "
+                "OR LOWER(r.trace_json) LIKE LOWER(%s) "
+                "OR LOWER(r.doc_json) LIKE LOWER(%s))"
+            )
+            params.extend([cat, cat_tok, cat_tok])
+        if query_substr is not None and query_substr.strip():
+            pat = f"%{query_substr.strip()}%"
+            clauses.append(
+                "(LOWER(r.query) LIKE LOWER(%s) "
+                "OR LOWER(COALESCE(p.canonical_name, '')) LIKE LOWER(%s) "
+                "OR LOWER(COALESCE(p.brand, '')) LIKE LOWER(%s) "
+                "OR LOWER(COALESCE(p.model, '')) LIKE LOWER(%s))"
+            )
+            params.extend([pat, pat, pat, pat])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, int(limit)))
+        run_select = f"r.{_RUN_COLS.replace(', ', ', r.')}"
         with self._connection() as conn:
             cur = conn.cursor()
             try:
-                if product_id is not None:
-                    cur.execute(
-                        f"SELECT {_RUN_COLS} FROM runs WHERE product_id = %s ORDER BY created_at DESC LIMIT %s",
-                        (product_id, max(1, int(limit))),
-                    )
-                else:
-                    cur.execute(
-                        f"SELECT {_RUN_COLS} FROM runs ORDER BY created_at DESC LIMIT %s",
-                        (max(1, int(limit)),),
-                    )
+                cur.execute(
+                    f"""
+                    SELECT {run_select} FROM runs r
+                    LEFT JOIN products p ON p.product_id = r.product_id
+                    {where}
+                    ORDER BY r.created_at DESC
+                    LIMIT %s
+                    """,
+                    tuple(params),
+                )
                 return [_tuple_to_run(r) for r in cur.fetchall()]
             finally:
                 cur.close()
+
+    def update_run_doc(
+        self,
+        run_id: str,
+        doc_json: str,
+        *,
+        product_id: str | None = None,
+        verified_count: int | None = None,
+        conflict_count: int | None = None,
+        unknown_count: int | None = None,
+        trace_json: str | None = None,
+    ) -> RunRecord | None:
+        sets = ["doc_json = %s"]
+        params: list[Any] = [doc_json]
+        if product_id is not None:
+            sets.append("product_id = %s")
+            params.append(product_id)
+        if verified_count is not None:
+            sets.append("verified_count = %s")
+            params.append(int(verified_count))
+        if conflict_count is not None:
+            sets.append("conflict_count = %s")
+            params.append(int(conflict_count))
+        if unknown_count is not None:
+            sets.append("unknown_count = %s")
+            params.append(int(unknown_count))
+        if trace_json is not None:
+            sets.append("trace_json = %s")
+            params.append(trace_json)
+        params.append(run_id)
+        with self._connection() as conn:
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    f"UPDATE runs SET {', '.join(sets)} WHERE run_id = %s",
+                    tuple(params),
+                )
+                if cur.rowcount == 0:
+                    return None
+                cur.execute(
+                    f"SELECT {_RUN_COLS} FROM runs WHERE run_id = %s",
+                    (run_id,),
+                )
+                row = cur.fetchone()
+                return _tuple_to_run(row) if row is not None else None
+            finally:
+                cur.close()
+
+    def get_dashboard_totals(self) -> dict[str, Any]:
+        with self._connection() as conn:
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    """
+                    SELECT
+                        COUNT(*),
+                        COALESCE(AVG(duration_ms), 0.0),
+                        COALESCE(SUM(cost_usd), 0.0),
+                        COALESCE(SUM(verified_count), 0),
+                        COALESCE(SUM(conflict_count), 0),
+                        COALESCE(SUM(unknown_count), 0)
+                    FROM runs
+                    """
+                )
+                r_row = cur.fetchone()
+                cur.execute("SELECT COUNT(*) FROM products")
+                p_row = cur.fetchone()
+            finally:
+                cur.close()
+        return {
+            "runs_count": int(r_row[0]) if r_row else 0,
+            "products_count": int(p_row[0]) if p_row else 0,
+            "avg_duration_ms": float(r_row[1]) if r_row else 0.0,
+            "total_cost_usd": float(r_row[2]) if r_row else 0.0,
+            "verified_total": int(r_row[3]) if r_row else 0,
+            "conflict_total": int(r_row[4]) if r_row else 0,
+            "unknown_total": int(r_row[5]) if r_row else 0,
+        }
 
     def load_ledger(
         self,

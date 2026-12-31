@@ -1,11 +1,13 @@
 """FastAPI HTTP & SSE server for Product Truth Engine."""
 
 import asyncio
+import hashlib
 import inspect
 import json
 import re
 import time
 import uuid
+from collections import defaultdict
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -24,10 +26,12 @@ from .batch import (
     export_batch_bytes,
     read_batch_bytes,
 )
+from .calibration import IsotonicCalibrator, compute_ece
 from .connectors import ConnectorRegistry, FixtureConnector, build_live_connectors
 from .events import PipelineEvent
 from .extract.llm import LLMExtractor
 from .fetch import Fetcher
+from .models import Output
 from .ontology import (
     get_category,
     get_ontology,
@@ -36,11 +40,15 @@ from .ontology import (
     schema_for_category,
     suggest_ontology_additions,
 )
-from .pipeline import Budget, Pipeline
-from .policy import DomainPolicy
+from .pipeline import Budget, Pipeline, PipelineConfig
+from .policy import DomainPolicy, normalize_domain
 from .query import detect_brand
 from .serialize import to_document
 from .storage import PTEStorage, create_storage
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+_HITL_HOST = "hitl.pte.local"
+_VALID_SECTIONS = ("core", "attributes", "extra")
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _DSN_PASS_RE = re.compile(r"(postgres(?:ql)?://[^:/@\s]+:)([^@\s]+)(@)", re.IGNORECASE)
@@ -103,6 +111,9 @@ class ApiConfig:
     db_url: str | None = None
     policy_path: str | None = None
     ontology_dir: str | None = None
+    calibration_path: str | Path | None = None
+    golden_path: str | Path | None = None
+    golden_export_path: str | Path | None = None
     offline: bool = False
     fixtures_path: str | None = None
     searxng_url: str | None = None
@@ -208,6 +219,7 @@ def _build_pipeline_kwargs(
     policy: DomainPolicy,
     enable_judge: bool,
     storage: PTEStorage | None,
+    calibrator: Any = None,
 ) -> dict[str, Any]:
     sig = inspect.signature(Pipeline.__init__)
     params = sig.parameters
@@ -219,7 +231,150 @@ def _build_pipeline_kwargs(
     }
     if storage is not None and "storage" in params:
         kw["storage"] = storage
+    if calibrator is not None and "config" in params:
+        kw["config"] = PipelineConfig(calibrator=calibrator)
     return kw
+
+
+def _safe_json_loads(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _count_doc_all_statuses(doc: Mapping[str, Any]) -> tuple[int, int, int, int]:
+    verified = single_source = conflict = unknown = 0
+    for section in ("core", "attributes"):
+        block = doc.get(section)
+        if not isinstance(block, Mapping):
+            continue
+        for field_obj in block.values():
+            if not isinstance(field_obj, Mapping):
+                continue
+            status = field_obj.get("status")
+            if status == "verified":
+                verified += 1
+            elif status == "single_source":
+                single_source += 1
+            elif status == "conflict":
+                conflict += 1
+            elif status == "unknown":
+                unknown += 1
+    return verified, single_source, conflict, unknown
+
+
+def _make_snapshot_hash(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _is_valid_snapshot(val: Any) -> bool:
+    return isinstance(val, str) and val.startswith("sha256:") and len(val) > 10
+
+
+def _collect_source_index(doc: Mapping[str, Any], trace: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Build URL -> valid SourceRef dict index from document sources and trace fetched_pages."""
+    idx: dict[str, dict[str, Any]] = {}
+    default_ts = _utc_now_iso()
+
+    for section in _VALID_SECTIONS:
+        block = doc.get(section)
+        if not isinstance(block, Mapping):
+            continue
+        for field_obj in block.values():
+            if not isinstance(field_obj, Mapping):
+                continue
+            for src in field_obj.get("sources") or ():
+                if not isinstance(src, Mapping):
+                    continue
+                url = str(src.get("url") or "").strip()
+                if not url:
+                    continue
+                snap = src.get("snapshot")
+                if _is_valid_snapshot(snap) and url not in idx:
+                    idx[url] = dict(src)
+
+    for page in trace.get("fetched_pages") or ():
+        if not isinstance(page, Mapping):
+            continue
+        url = str(page.get("url") or page.get("final_url") or "").strip()
+        if not url or url in idx:
+            continue
+        snap = page.get("snapshot")
+        idx[url] = {
+            "url": url,
+            "tier": str(page.get("tier") or "C") if str(page.get("tier") or "C") in ("A", "B", "C", "D", "E") else "C",
+            "snippet": str(page.get("snippet") or page.get("title") or url)[:400],
+            "fetched_at": str(page.get("fetched_at") or default_ts),
+            "snapshot": snap if _is_valid_snapshot(snap) else _make_snapshot_hash(url),
+        }
+    return idx
+
+
+def _build_golden_item(doc: Mapping[str, Any], run_id: str, query: str) -> dict[str, Any]:
+    ident = doc.get("identity") if isinstance(doc.get("identity"), Mapping) else {}
+    expected_identity: dict[str, Any] = {}
+    mpn_obj = ident.get("mpn")
+    mpn_val = mpn_obj.get("value") if isinstance(mpn_obj, Mapping) else mpn_obj
+    if mpn_val:
+        expected_identity["mpn"] = mpn_val
+    gtins_obj = ident.get("gtins")
+    gtins_val = gtins_obj.get("value") if isinstance(gtins_obj, Mapping) else gtins_obj
+    if isinstance(gtins_val, list) and gtins_val:
+        expected_identity["gtins"] = gtins_val
+
+    fields: dict[str, Any] = {}
+    for section in ("core", "attributes"):
+        block = doc.get(section)
+        if not isinstance(block, Mapping):
+            continue
+        for key, fobj in block.items():
+            if not isinstance(fobj, Mapping):
+                continue
+            status = fobj.get("status")
+            val = fobj.get("value")
+            if status in ("verified", "single_source") and val is not None:
+                fields[f"{section}.{key}"] = val
+
+    slug = re.sub(r"[^a-z0-9]+", "-", (query or run_id).lower()).strip("-")[:48] or run_id
+    return {
+        "id": f"hitl-{slug}-{run_id[-6:]}",
+        "name": query or str(ident.get("canonical_name") or run_id),
+        "expected": {
+            "identity": expected_identity,
+            "fields": fields,
+        },
+        "note": f"exported from run {run_id}",
+    }
+
+
+def _append_or_update_jsonl(path: Path, item: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    item_id = str(item.get("id") or "")
+    new_line = json.dumps(item, ensure_ascii=False)
+    lines: list[str] = []
+    replaced = False
+    if path.is_file():
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            stripped = raw.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                lines.append(raw)
+                continue
+            if item_id and isinstance(parsed, dict) and str(parsed.get("id") or "") == item_id:
+                lines.append(new_line)
+                replaced = True
+            else:
+                lines.append(raw)
+    if not replaced:
+        lines.append(new_line)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 async def _run_pipeline_with_state(
@@ -269,7 +424,8 @@ def create_app(
     try:
         from fastapi import FastAPI, HTTPException, Query, Request
         from fastapi.middleware.cors import CORSMiddleware
-        from fastapi.responses import JSONResponse, Response, StreamingResponse
+        from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+        from fastapi.staticfiles import StaticFiles
     except ImportError as exc:
         raise RuntimeError("FastAPI is required: pip install 'pte[api]'") from exc
 
@@ -280,6 +436,11 @@ def create_app(
         DomainPolicy.from_file(cfg.policy_path) if cfg.policy_path else DomainPolicy.default()
     )
     active_ontology = ontology if ontology is not None else get_ontology()
+    active_calibrator: IsotonicCalibrator | None = None
+    if cfg.calibration_path:
+        cal_p = Path(cfg.calibration_path).expanduser()
+        if cal_p.is_file():
+            active_calibrator = IsotonicCalibrator.load(cal_p)
     job_manager = BatchJobManager()
 
     # Load fixture map once if configured
@@ -394,6 +555,7 @@ def create_app(
             policy=base_policy,
             enable_judge=judge,
             storage=active_storage,
+            calibrator=active_calibrator,
         )
         pipeline = Pipeline(reg, fetcher, **p_kw)
         if shared_fetcher is not None:
@@ -424,6 +586,21 @@ def create_app(
         run_id = out.meta.run_id
         pkg_hit = bool(state.get("served_from_pkg") or state.get("pkg_hit", False))
         return doc, run_id, pkg_hit
+
+    if WEB_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+    @app.get("/", include_in_schema=False)
+    async def root_index() -> Response:
+        index_file = WEB_DIR / "index.html"
+        if index_file.is_file():
+            return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
+        return JSONResponse(
+            {
+                "status": "ok",
+                "version": getattr(active_ontology, "version", get_ontology_version()),
+            }
+        )
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -829,6 +1006,472 @@ def create_app(
             headers={"Content-Disposition": f'attachment; filename="{job_id}.{fmt}"'},
         )
 
+    @app.get("/runs")
+    async def list_runs_endpoint(
+        limit: int = Query(30, ge=1, le=200),
+        category: str | None = Query(None),
+        q: str | None = Query(None),
+    ) -> dict[str, Any]:
+        records = active_storage.list_runs(category=category, query_substr=q, limit=limit)
+        runs_out: list[dict[str, Any]] = []
+        for rec in records:
+            doc = _safe_json_loads(rec.doc_json)
+            trace = _safe_json_loads(rec.trace_json)
+            ident = doc.get("identity") if isinstance(doc.get("identity"), Mapping) else {}
+            v_cnt, ss_cnt, c_cnt, u_cnt = _count_doc_all_statuses(doc)
+            cat_val = str(ident.get("category") or trace.get("category") or "generic")
+            runs_out.append(
+                {
+                    "run_id": rec.run_id,
+                    "product_id": rec.product_id,
+                    "query": rec.query,
+                    "canonical_name": str(ident.get("canonical_name") or rec.query),
+                    "category": cat_val,
+                    "mode": rec.mode,
+                    "verified_count": v_cnt if doc else rec.verified_count,
+                    "single_source_count": ss_cnt,
+                    "conflict_count": c_cnt if doc else rec.conflict_count,
+                    "unknown_count": u_cnt if doc else rec.unknown_count,
+                    "duration_ms": rec.duration_ms,
+                    "cost_usd": rec.cost_usd,
+                    "served_from_pkg": bool(trace.get("served_from_pkg", False)),
+                    "created_at": rec.created_at,
+                }
+            )
+        return {"runs": runs_out, "count": len(runs_out)}
+
+    @app.post("/runs/{run_id}/confirm")
+    async def confirm_run_field(run_id: str, request: Request) -> dict[str, Any]:
+        try:
+            _validate_identifier(run_id, "run_id")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rec = active_storage.get_run(run_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found")
+
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {_sanitize_error(exc)}") from exc
+        if not isinstance(body, Mapping):
+            raise HTTPException(status_code=422, detail="JSON body must be an object")
+
+        raw_field = str(body.get("field") or "").strip()
+        if "." not in raw_field:
+            raise HTTPException(status_code=422, detail="'field' must be formatted as '<section>.<key>'")
+        section, key = raw_field.split(".", 1)
+        section = section.strip()
+        key = key.strip()
+        if section not in _VALID_SECTIONS or not key:
+            raise HTTPException(
+                status_code=422,
+                detail="'field' section must be one of core, attributes, extra with a non-empty key",
+            )
+        full_field = f"{section}.{key}"
+
+        has_cand_idx = "candidate_index" in body and body.get("candidate_index") is not None
+        has_value = "value" in body
+        if not has_cand_idx and not has_value:
+            raise HTTPException(
+                status_code=422,
+                detail="Either 'candidate_index' or 'value' must be provided",
+            )
+
+        doc = _safe_json_loads(rec.doc_json)
+        trace = _safe_json_loads(rec.trace_json)
+        block = doc.setdefault(section, {})
+        if not isinstance(block, dict):
+            raise HTTPException(status_code=500, detail=f"Document section '{section}' is malformed")
+
+        existing = block.get(key) if isinstance(block.get(key), Mapping) else {}
+        candidates = list(existing.get("candidates") or [])
+        old_value = existing.get("value")
+        old_status = existing.get("status")
+        old_confidence = float(existing.get("confidence") or 0.0)
+
+        cand_idx: int | None = None
+        chosen_cand: Mapping[str, Any] | None = None
+        if has_cand_idx:
+            raw_idx = body.get("candidate_index")
+            if isinstance(raw_idx, bool) or not isinstance(raw_idx, int):
+                raise HTTPException(status_code=422, detail="'candidate_index' must be an integer")
+            if raw_idx < 0 or raw_idx >= len(candidates):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"candidate_index {raw_idx} out of range (0..{max(0, len(candidates) - 1)})",
+                )
+            cand_idx = raw_idx
+            chosen_cand = candidates[raw_idx] if isinstance(candidates[raw_idx], Mapping) else None
+            chosen_value = chosen_cand.get("value") if chosen_cand is not None else None
+            chosen_unit = body.get("unit") if "unit" in body else (chosen_cand.get("unit") if chosen_cand else existing.get("unit"))
+            chosen_urls = [str(u).strip() for u in (chosen_cand.get("sources") or []) if str(u).strip()] if chosen_cand else []
+        else:
+            chosen_value = body.get("value")
+            chosen_unit = body.get("unit") if "unit" in body else existing.get("unit")
+            raw_urls = body.get("sources")
+            if isinstance(raw_urls, list):
+                chosen_urls = [str(u).strip() for u in raw_urls if str(u).strip()]
+            else:
+                chosen_urls = [
+                    str(s.get("url")).strip()
+                    for s in (existing.get("sources") or [])
+                    if isinstance(s, Mapping) and s.get("url")
+                ]
+
+        now_ts = _utc_now_iso()
+        src_index = _collect_source_index(doc, trace)
+        reconstructed_sources: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        for url in chosen_urls:
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            if url in src_index:
+                reconstructed_sources.append(dict(src_index[url]))
+            else:
+                dom = normalize_domain(url)
+                reconstructed_sources.append(
+                    {
+                        "url": url,
+                        "tier": base_policy.tier_for(dom) if dom else "C",
+                        "snippet": f"Human-confirmed value: {chosen_value}",
+                        "fetched_at": now_ts,
+                        "snapshot": _make_snapshot_hash(f"{run_id}:{full_field}:{url}:{chosen_value}"),
+                    }
+                )
+
+        if not reconstructed_sources:
+            hitl_url = f"https://{_HITL_HOST}/runs/{run_id}/{section}/{key}"
+            reconstructed_sources.append(
+                {
+                    "url": hitl_url,
+                    "tier": "A",
+                    "snippet": f"Human-confirmed value: {chosen_value}",
+                    "fetched_at": now_ts,
+                    "snapshot": _make_snapshot_hash(f"{run_id}:{full_field}:{chosen_value}:{now_ts}"),
+                }
+            )
+
+        judge_reason = str(body.get("reason") or "Confirmed by human reviewer (HITL)")
+        updated_field_data: dict[str, Any] = {
+            **dict(existing),
+            "value": chosen_value,
+            "raw": [str(chosen_value)] if chosen_value is not None else [],
+            "status": "verified",
+            "confidence": 0.99,
+            "sources": reconstructed_sources,
+            "resolution": {
+                "method": "judge",
+                "independent_votes": max(1, len(reconstructed_sources)),
+                "margin": 1.0,
+                "constraints_checked": list((existing.get("resolution") or {}).get("constraints_checked") or []),
+                "judge_reason": judge_reason,
+            },
+        }
+        if chosen_unit is not None:
+            updated_field_data["unit"] = chosen_unit
+        else:
+            updated_field_data.pop("unit", None)
+
+        block[key] = updated_field_data
+
+        # Clear unresolved entry for this field
+        if isinstance(doc.get("unresolved"), list):
+            doc["unresolved"] = [
+                u
+                for u in doc["unresolved"]
+                if not (isinstance(u, Mapping) and str(u.get("field") or "") in (full_field, key))
+            ]
+
+        # Record HITL confirmation in trace
+        confirmations = trace.setdefault("hitl_confirmations", [])
+        if isinstance(confirmations, list):
+            confirmations.append(
+                {
+                    "field": full_field,
+                    "candidate_index": cand_idx,
+                    "old_value": old_value,
+                    "old_status": old_status,
+                    "old_confidence": old_confidence,
+                    "new_value": chosen_value,
+                    "unit": chosen_unit,
+                    "confirmed_at": now_ts,
+                    "correct": bool(old_value == chosen_value),
+                }
+            )
+
+        try:
+            validated_out = Output.model_validate(doc)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Updated document failed validation: {_sanitize_error(exc)}") from exc
+
+        final_doc = to_document(validated_out)
+        v_cnt, _ss_cnt, c_cnt, u_cnt = _count_doc_all_statuses(final_doc)
+        final_doc_json = json.dumps(final_doc, ensure_ascii=False)
+        final_trace_json = json.dumps(trace, ensure_ascii=False, default=str)
+
+        active_storage.update_run_doc(
+            run_id,
+            final_doc_json,
+            verified_count=v_cnt,
+            conflict_count=c_cnt,
+            unknown_count=u_cnt,
+            trace_json=final_trace_json,
+        )
+
+        # Keep PKG product and its latest_run synchronized for PKG-first reads
+        if rec.product_id:
+            prod = active_storage.get_product(rec.product_id)
+            if prod is not None:
+                refreshed_prod = prod.__class__(
+                    product_id=prod.product_id,
+                    canonical_key=prod.canonical_key,
+                    canonical_name=prod.canonical_name,
+                    brand=prod.brand,
+                    model=prod.model,
+                    model_normalized=prod.model_normalized,
+                    category=prod.category,
+                    gtins=prod.gtins,
+                    mpn=prod.mpn,
+                    variant_axes=dict(prod.variant_axes),
+                    created_at=prod.created_at,
+                    updated_at=now_ts,
+                )
+                active_storage.upsert_product(refreshed_prod, ())
+            latest_runs = active_storage.list_runs(product_id=rec.product_id, limit=1)
+            if latest_runs and latest_runs[0].run_id != run_id:
+                latest_rec = latest_runs[0]
+                latest_doc = _safe_json_loads(latest_rec.doc_json)
+                latest_block = latest_doc.setdefault(section, {})
+                if isinstance(latest_block, dict):
+                    latest_block[key] = final_doc[section][key]
+                    if isinstance(latest_doc.get("unresolved"), list):
+                        latest_doc["unresolved"] = [
+                            u
+                            for u in latest_doc["unresolved"]
+                            if not (isinstance(u, Mapping) and str(u.get("field") or "") in (full_field, key))
+                        ]
+                    try:
+                        latest_validated = Output.model_validate(latest_doc)
+                        latest_final = to_document(latest_validated)
+                        lv, _lss, lc, lu = _count_doc_all_statuses(latest_final)
+                        active_storage.update_run_doc(
+                            latest_rec.run_id,
+                            json.dumps(latest_final, ensure_ascii=False),
+                            verified_count=lv,
+                            conflict_count=lc,
+                            unknown_count=lu,
+                        )
+                    except Exception:
+                        pass
+
+        # Update Ledger with short field key (e.g. "warranty_months")
+        ident = final_doc.get("identity") if isinstance(final_doc.get("identity"), Mapping) else {}
+        cat = str(ident.get("category") or trace.get("category") or "generic")
+        deltas: dict[tuple[str, str, str], list[float]] = {}
+
+        chosen_domains: set[str] = set()
+        for src in reconstructed_sources:
+            dom = normalize_domain(str(src.get("url") or ""))
+            if not dom or dom == _HITL_HOST:
+                continue
+            chosen_domains.add(dom)
+            entry = deltas.setdefault((dom, cat, key), [0.0, 0.0])
+            entry[0] += 1.0
+
+        rejected_domains: set[str] = set()
+        for i, cand in enumerate(candidates):
+            if cand_idx is not None and i == cand_idx:
+                continue
+            if not isinstance(cand, Mapping):
+                continue
+            if cand_idx is None and cand.get("value") == chosen_value:
+                continue
+            rej_reason = str(cand.get("rejected_reason") or "").lower()
+            if "canonical context is" in rej_reason:
+                continue
+            for url in cand.get("sources") or []:
+                dom = normalize_domain(str(url))
+                if not dom or dom == _HITL_HOST or dom in chosen_domains or dom in rejected_domains:
+                    continue
+                rejected_domains.add(dom)
+                entry = deltas.setdefault((dom, cat, key), [0.0, 0.0])
+                entry[1] += 1.0
+
+        delta_tuples = {k: (v[0], v[1]) for k, v in deltas.items() if v[0] or v[1]}
+        if delta_tuples:
+            active_storage.merge_ledger_deltas(delta_tuples)
+
+        ledger_deltas_out = [
+            {"domain": dom, "category": c, "field": f, "d_alpha": da, "d_beta": db}
+            for (dom, c, f), (da, db) in delta_tuples.items()
+        ]
+        return {
+            "run_id": run_id,
+            "product_id": rec.product_id,
+            "field": full_field,
+            "updated_field": final_doc[section][key],
+            "ledger_deltas": ledger_deltas_out,
+            "document": final_doc,
+        }
+
+    @app.post("/runs/{run_id}/export-golden")
+    async def export_golden_endpoint(run_id: str, request: Request) -> dict[str, Any]:
+        try:
+            _validate_identifier(run_id, "run_id")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rec = active_storage.get_run(run_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found")
+
+        append_flag = False
+        try:
+            raw_body = await request.body()
+            if raw_body:
+                parsed_body = json.loads(raw_body)
+                if isinstance(parsed_body, Mapping):
+                    append_flag = _parse_bool_flag(parsed_body.get("append"), False)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {_sanitize_error(exc)}") from exc
+
+        doc = _safe_json_loads(rec.doc_json)
+        item = _build_golden_item(doc, rec.run_id, rec.query)
+        jsonl_line = json.dumps(item, ensure_ascii=False)
+        export_path: Path | None = None
+        if append_flag:
+            export_path = (
+                Path(cfg.golden_export_path).expanduser()
+                if cfg.golden_export_path
+                else Path(cfg.cache_dir) / "golden_exports.jsonl"
+            )
+            _append_or_update_jsonl(export_path, item)
+        return {
+            "run_id": rec.run_id,
+            "item": item,
+            "jsonl": jsonl_line,
+            "appended": bool(append_flag),
+            "export_path": str(export_path) if export_path is not None else None,
+        }
+
+    def _build_dashboard_metrics() -> dict[str, Any]:
+        raw_totals = active_storage.get_dashboard_totals()
+        totals = {
+            **raw_totals,
+            "runs": raw_totals.get("runs_count", 0),
+            "products": raw_totals.get("products_count", 0),
+        }
+
+        # Aggregate domain reliability by (domain, category) summing deltas above Beta(1,1) prior
+        ledger_entries = active_storage.list_ledger_entries(min_samples=0, limit=1000)
+        dom_agg: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0])
+        for entry in ledger_entries:
+            dom = str(entry.get("domain") or "")
+            cat = str(entry.get("category") or "generic")
+            agree = max(0.0, float(entry.get("alpha", 1.0)) - 1.0)
+            disagree = max(0.0, float(entry.get("beta", 1.0)) - 1.0)
+            dom_agg[(dom, cat)][0] += agree
+            dom_agg[(dom, cat)][1] += disagree
+
+        domain_reliability: list[dict[str, Any]] = []
+        for (dom, cat), (agree, disagree) in dom_agg.items():
+            alpha = 1.0 + agree
+            beta = 1.0 + disagree
+            samples = int(round(agree + disagree))
+            domain_reliability.append(
+                {
+                    "domain": dom,
+                    "category": cat,
+                    "tier": base_policy.tier_for(dom),
+                    "alpha": round(alpha, 3),
+                    "beta": round(beta, 3),
+                    "agree": round(agree, 3),
+                    "disagree": round(disagree, 3),
+                    "samples": samples,
+                    "reliability": round(alpha / (alpha + beta), 4) if (alpha + beta) > 0 else 0.5,
+                }
+            )
+        domain_reliability.sort(key=lambda r: (r["samples"], r["reliability"]), reverse=True)
+
+        # Category coverage + live HITL calibration collection
+        runs = active_storage.list_runs(limit=200)
+        cat_cov: dict[str, dict[str, int]] = defaultdict(
+            lambda: {"verified": 0, "single_source": 0, "conflict": 0, "unknown": 0, "runs": 0}
+        )
+        live_confs: list[float] = []
+        live_outs: list[int] = []
+        for rec in runs:
+            doc = _safe_json_loads(rec.doc_json)
+            trace = _safe_json_loads(rec.trace_json)
+            ident = doc.get("identity") if isinstance(doc.get("identity"), Mapping) else {}
+            cat = str(ident.get("category") or trace.get("category") or "generic")
+            v, ss, c, u = _count_doc_all_statuses(doc)
+            bucket = cat_cov[cat]
+            bucket["verified"] += v
+            bucket["single_source"] += ss
+            bucket["conflict"] += c
+            bucket["unknown"] += u
+            bucket["runs"] += 1
+            for hc in trace.get("hitl_confirmations") or ():
+                if isinstance(hc, Mapping) and "old_confidence" in hc:
+                    live_confs.append(float(hc.get("old_confidence") or 0.0))
+                    live_outs.append(1 if hc.get("correct") else 0)
+
+        category_coverage = [
+            {"category": cat, **counts}
+            for cat, counts in sorted(cat_cov.items(), key=lambda kv: kv[1]["runs"], reverse=True)
+        ]
+
+        # 3-level calibration fallback: calibrator -> live HITL -> empty 10 bins
+        if active_calibrator is not None and active_calibrator.is_fitted:
+            bins_list = [b.to_dict() for b in (active_calibrator.bins or compute_ece([], [], n_bins=10).bins)]
+            calibration: dict[str, Any] = {
+                "source": "calibrator",
+                "ece": round(active_calibrator.ece_after, 6),
+                "mce": round(active_calibrator.mce_after, 6),
+                "brier_score": round(active_calibrator.brier_after, 6),
+                "n_samples": int(active_calibrator.n_samples),
+                "bins": bins_list,
+            }
+        elif live_confs:
+            rep = compute_ece(live_confs, live_outs, n_bins=10)
+            calibration = {"source": "hitl_live", **rep.to_dict()}
+        else:
+            rep = compute_ece([], [], n_bins=10)
+            calibration = {"source": "empty", **rep.to_dict()}
+
+        suggestions = suggest_ontology_additions(active_storage, min_seen=1, limit=25)
+        ontology_candidates = [
+            {
+                "key": s.key,
+                "category": s.category,
+                "seen_count": s.seen_count,
+                "domain_count": s.domain_count,
+                "inferred_kind": s.inferred_kind,
+                "inferred_unit": s.inferred_unit,
+                "sample_values": s.sample_values,
+                "suggested_spec": s.suggested_spec,
+            }
+            for s in suggestions
+        ]
+
+        return {
+            "totals": totals,
+            "domain_reliability": domain_reliability,
+            "category_coverage": category_coverage,
+            "calibration": calibration,
+            "ontology_candidates": ontology_candidates,
+        }
+
+    @app.get("/dashboard/metrics")
+    async def dashboard_metrics_endpoint() -> dict[str, Any]:
+        return _build_dashboard_metrics()
+
+    @app.get("/quality")
+    async def quality_alias_endpoint() -> dict[str, Any]:
+        return _build_dashboard_metrics()
+
     @app.get("/explain/{run_id}")
     async def explain_run(run_id: str) -> dict[str, Any]:
         try:
@@ -858,10 +1501,14 @@ def create_app(
             "fields": fields,
             "extra": doc.get("extra", {}),
             "queries": trace.get("queries", []),
+            "fetched_pages": trace.get("fetched_pages", []),
             "rejected_pages": trace.get("rejected_pages", []),
             "copy_clusters": trace.get("copy_clusters", {}),
             "rounds_summary": trace.get("rounds_summary", []),
             "judge_decisions": trace.get("judge_decisions", []),
+            "unresolved": doc.get("unresolved", []),
+            "meta": doc.get("meta", {}),
+            "created_at": rec.created_at,
             "warnings": trace.get("warnings", doc.get("warnings", [])),
         }
 
@@ -873,13 +1520,17 @@ def create_app(
         min_samples: int = Query(1, ge=1),
         limit: int = Query(100, ge=1, le=1000),
     ) -> dict[str, Any]:
-        domains = active_storage.list_ledger_entries(
+        raw_domains = active_storage.list_ledger_entries(
             domain=domain,
             category=category,
             field=field,
             min_samples=min_samples,
             limit=limit,
         )
+        domains = [
+            {**d, "tier": base_policy.tier_for(str(d.get("domain") or ""))}
+            for d in raw_domains
+        ]
         template_stats = active_storage.get_query_template_stats(category=category, limit=limit)
         suggestions = suggest_ontology_additions(active_storage, category=category, min_seen=min_samples, limit=limit)
         ontology_candidates = [

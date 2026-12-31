@@ -5,7 +5,9 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
+from .calibration import apply_calibration_to_field
 from .guard import grounded, in_range
 from .models import TIER_PRIOR, Candidate, Claim, ResolvedField, Resolution, SourceRef
 from .normalize import display_value, equivalent
@@ -110,7 +112,14 @@ def _score_groups(groups: list[Group], ledger: Ledger, category: str, source_w: 
     groups.sort(key=lambda g: -g.score)
 
 
-def resolve_field(spec: AttrSpec, claims: list[Claim], ledger: Ledger, category: str, source_w: dict[str, float]) -> ResolvedField:
+def resolve_field(
+    spec: AttrSpec,
+    claims: list[Claim],
+    ledger: Ledger,
+    category: str,
+    source_w: dict[str, float],
+    calibrator: Any = None,
+) -> ResolvedField:
     if not claims:
         return ResolvedField(status="unknown")
     canonical_ctx = active_canonical_context(spec, claims)
@@ -211,28 +220,31 @@ def resolve_field(spec: AttrSpec, claims: list[Claim], ledger: Ledger, category:
 
     if "A" in tiers_win and not tier_a_against and margin >= 0.3:
         method = "tier_a_override" if indep == 1 else "weighted_vote"
-        return ResolvedField(
+        rf = ResolvedField(
             status="verified",
             confidence=round(max(conf, 0.9 if indep >= 2 else 0.86), 3),
             resolution=Resolution(method=method, independent_votes=indep, margin=round(margin, 3), constraints_checked=constraints_checked),
             **base,
         )
+        return apply_calibration_to_field(rf, calibrator) if calibrator is not None else rf
     if indep >= 2 and margin >= 0.6 and not tier_a_against:
-        return ResolvedField(
+        rf = ResolvedField(
             status="verified",
             confidence=round(max(conf, 0.85), 3),
             resolution=Resolution(method="weighted_vote", independent_votes=indep, margin=round(margin, 3), constraints_checked=constraints_checked),
             **base,
         )
+        return apply_calibration_to_field(rf, calibrator) if calibrator is not None else rf
     if len(primary_groups) == 1 and indep == 1:
-        return ResolvedField(
+        rf = ResolvedField(
             status="single_source",
             confidence=round(min(conf, 0.8), 3),
             resolution=Resolution(method="weighted_vote", independent_votes=1, margin=1.0, constraints_checked=constraints_checked),
             **base,
         )
+        return apply_calibration_to_field(rf, calibrator) if calibrator is not None else rf
     # conflict
-    return ResolvedField(
+    rf = ResolvedField(
         status="conflict",
         value=None,
         unit=spec.unit or win.unit,
@@ -243,6 +255,7 @@ def resolve_field(spec: AttrSpec, claims: list[Claim], ledger: Ledger, category:
         resolution=Resolution(method="weighted_vote", independent_votes=indep, margin=round(margin, 3)),
         applies_to=base["applies_to"],
     )
+    return apply_calibration_to_field(rf, calibrator) if calibrator is not None else rf
 
 
 def _reject_reason(g: Group, win: Group) -> str:
@@ -264,6 +277,7 @@ def truth_discovery(
     category: str,
     iters: int = 5,
     weights_out: dict[str, float] | None = None,
+    calibrator: Any = None,
 ) -> dict[str, ResolvedField]:
     """CRH-style: alternate between field truths and per-domain agreement weights within this run."""
     by_field: dict[str, list[Claim]] = defaultdict(list)
@@ -298,6 +312,8 @@ def truth_discovery(
             break
     else:
         result = {f: resolve_field(specs[f], cs, ledger, category, source_w) for f, cs in by_field.items() if f in specs}
+    if calibrator is not None:
+        result = {f: apply_calibration_to_field(rf, calibrator) for f, rf in result.items()}
     if weights_out is not None:
         weights_out.clear()
         weights_out.update(source_w)

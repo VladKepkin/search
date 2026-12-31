@@ -1,6 +1,6 @@
 [project]
 name = "pte"
-version = "0.5.0"
+version = "1.0.0"
 description = "Product Truth Engine: resolve a product name into an evidenced, conflict-resolved JSON document"
 requires-python = ">=3.11"
 dependencies = [
@@ -30,3 +30,6 @@ pte-mcp = "pte.mcp_server:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+pte = ["web/*"]

@@ -1,0 +1,598 @@
+{
+  "leads": [
+    {
+      "url": "https://www.bosch-professional.example/gb/en/gsr-12v-35-fc-professional",
+      "file": "pages/p01_mfr.html",
+      "tier": "A",
+      "title": "GSR 12V-35 FC Professional | Bosch Professional",
+      "match_any": [
+        "gsr12v35fc"
+      ],
+      "ids": [
+        "06019H3002",
+        "3165140876643"
+      ]
+    },
+    {
+      "url": "https://www.bosch-professional.example/media/gsr-12v-35-fc-datasheet.pdf",
+      "file": "pdfs/p01_datasheet.pdf",
+      "tier": "A",
+      "title": "GSR 12V-35 FC datasheet (PDF)",
+      "match_any": [
+        "datasheet",
+        "technicaldata",
+        "technischedaten",
+        "specifications"
+      ],
+      "require_all": [
+        "gsr12v35fc"
+      ]
+    },
+    {
+      "url": "https://icecat.example/en/p/bosch/gsr-12v-35-fc",
+      "file": "pages/p01_agg.html",
+      "tier": "B",
+      "title": "Bosch GSR 12V-35 FC - Icecat",
+      "match_any": [
+        "gsr12v35fc"
+      ],
+      "ids": [
+        "3165140876643"
+      ]
+    },
+    {
+      "url": "https://shop-p01a.example/p/bosch-gsr-12v-35-fc",
+      "file": "pages/p01_shop0.html",
+      "tier": "C",
+      "title": "Bosch GSR 12V-35 FC - shop-p01a.example",
+      "match_any": [
+        "gsr12v35fc"
+      ]
+    },
+    {
+      "url": "https://shop-p01b.example/p/bosch-gsr-12v-35-fc",
+      "file": "pages/p01_shop1.html",
+      "tier": "C",
+      "title": "Bosch GSR 12V-35 FC - shop-p01b.example",
+      "match_any": [
+        "gsr12v35fc"
+      ]
+    },
+    {
+      "url": "https://shop-p01c.example/p/bosch-gsr-12v-35-fc",
+      "file": "pages/p01_shop2.html",
+      "tier": "C",
+      "title": "Bosch GSR 12V-35 FC - shop-p01c.example",
+      "match_any": [
+        "gsr12v35fc"
+      ]
+    },
+    {
+      "url": "https://shop-p01d.example/bosch-gsr-12v-35",
+      "file": "pages/p01_sibling.html",
+      "tier": "C",
+      "title": "Bosch GSR 12V-35 Professional",
+      "match_any": [
+        "gsr12v35fc"
+      ]
+    },
+    {
+      "url": "https://forum-p01.example/t/gsr-12v-35-fc-warranty",
+      "file": "pages/p01_forum.html",
+      "tier": "D",
+      "title": "GSR 12V-35 FC warranty question",
+      "match_any": [
+        "warranty",
+        "гарантія",
+        "garantie",
+        "gsr12v35fc"
+      ],
+      "require_all": [
+        "gsr12v35fc"
+      ]
+    },
+    {
+      "url": "https://www.apple.example/iphone-15-pro-256gb/specs",
+      "file": "pages/p02_mfr.html",
+      "tier": "A",
+      "title": "iPhone 15 Pro 256 GB | Apple",
+      "match_any": [
+        "iphone15pro"
+      ],
+      "ids": [
+        "MTV53QL/A",
+        "0195949018435"
+      ]
+    },
+    {
+      "url": "https://gsmarena.example/apple-iphone-15-pro-256gb",
+      "file": "pages/p02_agg.html",
+      "tier": "B",
+      "title": "Apple iPhone 15 Pro 256 GB - GSMArena",
+      "match_any": [
+        "iphone15pro"
+      ],
+      "ids": [
+        "0195949018435"
+      ]
+    },
+    {
+      "url": "https://shop-p02v.example/apple-iphone-15-pro-128gb",
+      "file": "pages/p02_variant_trap.html",
+      "tier": "C",
+      "title": "Apple iPhone 15 Pro 128 GB",
+      "match_any": [
+        "iphone15pro"
+      ]
+    },
+    {
+      "url": "https://psref.lenovo.example/thinkpad-x1-carbon-gen-12",
+      "file": "pages/p03_mfr.html",
+      "tier": "A",
+      "title": "ThinkPad X1 Carbon Gen 12 | Lenovo PSREF",
+      "match_any": [
+        "x1carbongen12"
+      ],
+      "ids": [
+        "21KC001RUS",
+        "0197531426543"
+      ]
+    },
+    {
+      "url": "https://notebookcheck.example/thinkpad-x1-carbon-gen-12",
+      "file": "pages/p03_agg.html",
+      "tier": "B",
+      "title": "Lenovo ThinkPad X1 Carbon Gen 12 - Notebookcheck",
+      "match_any": [
+        "x1carbongen12"
+      ],
+      "ids": [
+        "0197531426543"
+      ]
+    },
+    {
+      "url": "https://shop-p03s.example/thinkpad-x1-carbon-gen-11",
+      "file": "pages/p03_sibling.html",
+      "tier": "C",
+      "title": "Lenovo ThinkPad X1 Carbon Gen 11",
+      "match_any": [
+        "x1carbongen12"
+      ]
+    },
+    {
+      "url": "https://www.sony.example/electronics/wh-1000xm5",
+      "file": "pages/p04_mfr.html",
+      "tier": "A",
+      "title": "WH-1000XM5 | Sony",
+      "match_any": [
+        "wh1000xm5"
+      ],
+      "ids": [
+        "WH1000XM5B",
+        "4548736132566"
+      ]
+    },
+    {
+      "url": "https://icecat.example/en/p/sony/wh-1000xm5-black",
+      "file": "pages/p04_agg.html",
+      "tier": "B",
+      "title": "Sony WH-1000XM5 Black - Icecat",
+      "match_any": [
+        "wh1000xm5"
+      ],
+      "ids": [
+        "4548736132566"
+      ]
+    },
+    {
+      "url": "https://shop-p04s.example/sony-wh-1000xm4",
+      "file": "pages/p04_sibling.html",
+      "tier": "C",
+      "title": "Sony WH-1000XM4 Black",
+      "match_any": [
+        "wh1000xm5"
+      ]
+    },
+    {
+      "url": "https://bambulab.example/en/x1c/specs",
+      "file": "pages/p05_mfr.html",
+      "tier": "A",
+      "title": "Bambu Lab X1C | Bambu Lab",
+      "match_any": [
+        "x1c"
+      ],
+      "ids": [
+        "PF001-P",
+        "6975337030010"
+      ]
+    },
+    {
+      "url": "https://3dprinterdb.example/bambu-lab-x1c",
+      "file": "pages/p05_agg.html",
+      "tier": "B",
+      "title": "Bambu Lab X1C - 3DPrinterDB",
+      "match_any": [
+        "x1c"
+      ],
+      "ids": [
+        "6975337030010"
+      ]
+    },
+    {
+      "url": "https://shop-p05a.example/p/bambu-lab-x1c",
+      "file": "pages/p05_shop0.html",
+      "tier": "C",
+      "title": "Bambu Lab X1C - shop-p05a.example",
+      "match_any": [
+        "x1c"
+      ]
+    },
+    {
+      "url": "https://shop-p05b.example/p/bambu-lab-x1c",
+      "file": "pages/p05_shop1.html",
+      "tier": "C",
+      "title": "Bambu Lab X1C - shop-p05b.example",
+      "match_any": [
+        "x1c"
+      ]
+    },
+    {
+      "url": "https://shop-p05c.example/p/bambu-lab-x1c",
+      "file": "pages/p05_shop2.html",
+      "tier": "C",
+      "title": "Bambu Lab X1C - shop-p05c.example",
+      "match_any": [
+        "x1c"
+      ]
+    },
+    {
+      "url": "https://mikrotik.example/product/hap_ax3",
+      "file": "pages/p06_mfr.html",
+      "tier": "A",
+      "title": "hAP ax3 | MikroTik",
+      "match_any": [
+        "ax3",
+        "hapax3",
+        "c53uig"
+      ],
+      "ids": [
+        "C53UiG+5HPaxD2HPaxD",
+        "4752224007902"
+      ]
+    },
+    {
+      "url": "https://netspecs.example/mikrotik-hap-ax3",
+      "file": "pages/p06_agg.html",
+      "tier": "B",
+      "title": "MikroTik hAP ax3 - NetSpecs",
+      "match_any": [
+        "ax3",
+        "hapax3"
+      ],
+      "ids": [
+        "4752224007902"
+      ]
+    },
+    {
+      "url": "https://shop-p06s.example/mikrotik-hap-ax2",
+      "file": "pages/p06_sibling.html",
+      "tier": "C",
+      "title": "MikroTik hAP ax2",
+      "match_any": [
+        "ax3",
+        "hapax3"
+      ]
+    },
+    {
+      "url": "https://www.creality.example/products/ender-3-v3",
+      "file": "pages/p07_mfr.html",
+      "tier": "A",
+      "title": "Ender-3 V3 | Creality",
+      "match_any": [
+        "ender3v3"
+      ],
+      "ids": [
+        "1001020545",
+        "6971636409984"
+      ]
+    },
+    {
+      "url": "https://3dprinterdb.example/creality-ender-3-v3",
+      "file": "pages/p07_agg.html",
+      "tier": "B",
+      "title": "Creality Ender-3 V3 - 3DPrinterDB",
+      "match_any": [
+        "ender3v3"
+      ],
+      "ids": [
+        "6971636409984"
+      ]
+    },
+    {
+      "url": "https://shop-p07s.example/creality-ender-3-v3-se",
+      "file": "pages/p07_sibling.html",
+      "tier": "C",
+      "title": "Creality Ender-3 V3 SE",
+      "match_any": [
+        "ender3v3"
+      ]
+    },
+    {
+      "url": "https://www.bosch-professional.example/gb/en/gbh-18v-26",
+      "file": "pages/p08_mfr.html",
+      "tier": "A",
+      "title": "GBH 18V-26 Professional | Bosch",
+      "match_any": [
+        "gbh18v26"
+      ],
+      "ids": [
+        "0611909000",
+        "3165140821438"
+      ]
+    },
+    {
+      "url": "https://icecat.example/en/p/bosch/gbh-18v-26",
+      "file": "pages/p08_agg.html",
+      "tier": "B",
+      "title": "Bosch GBH 18V-26 Solo - Icecat",
+      "match_any": [
+        "gbh18v26"
+      ],
+      "ids": [
+        "3165140821438"
+      ]
+    },
+    {
+      "url": "https://shop-p08.example/bosch-gbh-18v-26",
+      "file": "pages/p08_shop_with_bat.html",
+      "tier": "C",
+      "title": "Bosch GBH 18V-26 - shop-p08",
+      "match_any": [
+        "gbh18v26"
+      ]
+    },
+    {
+      "url": "https://www.samsung.example/monitors/odyssey-oled-g8-g80sd",
+      "file": "pages/p09_mfr.html",
+      "tier": "A",
+      "title": "Odyssey OLED G8 G80SD | Samsung",
+      "match_any": [
+        "g8g80sd",
+        "g80sd",
+        "odysseyg8"
+      ],
+      "ids": [
+        "LS32DG802SUXDU",
+        "8806095516240"
+      ]
+    },
+    {
+      "url": "https://displayspecs.example/samsung-g80sd",
+      "file": "pages/p09_agg.html",
+      "tier": "B",
+      "title": "Samsung Odyssey G8 G80SD - DisplaySpecs",
+      "match_any": [
+        "g8g80sd",
+        "g80sd"
+      ],
+      "ids": [
+        "8806095516240"
+      ]
+    },
+    {
+      "url": "https://shop-p09s.example/samsung-odyssey-neo-g8",
+      "file": "pages/p09_sibling.html",
+      "tier": "C",
+      "title": "Samsung Odyssey Neo G8",
+      "match_any": [
+        "g8g80sd",
+        "g80sd"
+      ]
+    },
+    {
+      "url": "https://www.makita.example/product/ddf484z",
+      "file": "pages/p10_mfr.html",
+      "tier": "A",
+      "title": "DDF484Z | Makita",
+      "match_any": [
+        "ddf484z"
+      ],
+      "ids": [
+        "DDF484Z",
+        "0088381826815"
+      ]
+    },
+    {
+      "url": "https://icecat.example/en/p/makita/ddf484z",
+      "file": "pages/p10_agg.html",
+      "tier": "B",
+      "title": "Makita DDF484Z - Icecat",
+      "match_any": [
+        "ddf484z"
+      ],
+      "ids": [
+        "0088381826815"
+      ]
+    },
+    {
+      "url": "https://shop-p10s.example/makita-ddf485z",
+      "file": "pages/p10_sibling.html",
+      "tier": "C",
+      "title": "Makita DDF485Z",
+      "match_any": [
+        "ddf484z"
+      ]
+    },
+    {
+      "url": "https://fujifilm-x.example/products/cameras/x-t5",
+      "file": "pages/p11_mfr.html",
+      "tier": "A",
+      "title": "Fujifilm X-T5 | Fujifilm",
+      "match_any": [
+        "t5",
+        "xt5"
+      ],
+      "ids": [
+        "16782342",
+        "4547410485950"
+      ]
+    },
+    {
+      "url": "https://cameraspecs.example/fujifilm-x-t5",
+      "file": "pages/p11_agg.html",
+      "tier": "B",
+      "title": "Fujifilm X-T5 Black - CameraSpecs",
+      "match_any": [
+        "t5",
+        "xt5"
+      ],
+      "ids": [
+        "4547410485950"
+      ]
+    },
+    {
+      "url": "https://shop-p11s.example/fujifilm-x-t4",
+      "file": "pages/p11_sibling.html",
+      "tier": "C",
+      "title": "Fujifilm X-T4 Black",
+      "match_any": [
+        "t5",
+        "xt5"
+      ]
+    },
+    {
+      "url": "https://www.dyson.example/vacuum-cleaners/v15-detect",
+      "file": "pages/p12_mfr.html",
+      "tier": "A",
+      "title": "Dyson V15 Detect | Dyson",
+      "match_any": [
+        "v15detect"
+      ],
+      "ids": [
+        "446986-01",
+        "5025155079430"
+      ]
+    },
+    {
+      "url": "https://homespecs.example/dyson-v15-detect",
+      "file": "pages/p12_agg.html",
+      "tier": "B",
+      "title": "Dyson V15 Detect - HomeSpecs",
+      "match_any": [
+        "v15detect"
+      ],
+      "ids": [
+        "5025155079430"
+      ]
+    },
+    {
+      "url": "https://shop-p12s.example/dyson-v12-detect",
+      "file": "pages/p12_sibling.html",
+      "tier": "C",
+      "title": "Dyson V12 Detect Slim",
+      "match_any": [
+        "v15detect"
+      ]
+    },
+    {
+      "url": "https://mall.industry.siemens.example/6es7214-1ag40-0xb0",
+      "file": "pages/p13_mfr.html",
+      "tier": "A",
+      "title": "Siemens 6ES7214-1AG40-0XB0",
+      "match_any": [
+        "6es72141ag400xb0"
+      ],
+      "ids": [
+        "6ES7214-1AG40-0XB0",
+        "4047623403982"
+      ]
+    },
+    {
+      "url": "https://support.industry.siemens.example/media/6es7214-1ag40-0xb0-datasheet.pdf",
+      "file": "pdfs/p13_datasheet.pdf",
+      "tier": "A",
+      "title": "Siemens 6ES7214-1AG40-0XB0 datasheet (PDF)",
+      "match_any": [
+        "datasheet",
+        "technicaldata",
+        "specifications"
+      ],
+      "require_all": [
+        "6es72141ag400xb0"
+      ]
+    },
+    {
+      "url": "https://tme.example/siemens/6es7214-1ag40-0xb0",
+      "file": "pages/p13_agg.html",
+      "tier": "B",
+      "title": "Siemens 6ES7214-1AG40-0XB0 - TME",
+      "match_any": [
+        "6es72141ag400xb0"
+      ],
+      "ids": [
+        "4047623403982"
+      ]
+    },
+    {
+      "url": "https://shop-p13s.example/siemens-6es7214-1bg40-0xb0",
+      "file": "pages/p13_sibling.html",
+      "tier": "C",
+      "title": "Siemens 6ES7214-1BG40-0XB0",
+      "match_any": [
+        "6es72141ag400xb0"
+      ]
+    },
+    {
+      "url": "https://www.se.example/product/LC1D09P7",
+      "file": "pages/p14_mfr.html",
+      "tier": "A",
+      "title": "Schneider LC1D09P7",
+      "match_any": [
+        "lc1d09p7"
+      ],
+      "ids": [
+        "LC1D09P7",
+        "3389110348903"
+      ]
+    },
+    {
+      "url": "https://digikey.example/schneider/lc1d09p7",
+      "file": "pages/p14_agg.html",
+      "tier": "B",
+      "title": "Schneider Electric LC1D09P7 - DigiKey",
+      "match_any": [
+        "lc1d09p7"
+      ],
+      "ids": [
+        "3389110348903"
+      ]
+    },
+    {
+      "url": "https://shop-p14a.example/lc1d09p7",
+      "file": "pages/p14_shop_w12.html",
+      "tier": "C",
+      "title": "Schneider Electric LC1D09P7 - shop-p14a",
+      "match_any": [
+        "lc1d09p7"
+      ]
+    },
+    {
+      "url": "https://shop-p14b.example/lc1d09p7",
+      "file": "pages/p14_shop_w18.html",
+      "tier": "C",
+      "title": "Schneider Electric LC1D09P7 - shop-p14b",
+      "match_any": [
+        "lc1d09p7"
+      ]
+    },
+    {
+      "url": "https://shop-p14s.example/lc1d09b7",
+      "file": "pages/p14_sibling.html",
+      "tier": "C",
+      "title": "Schneider Electric LC1D09B7",
+      "match_any": [
+        "lc1d09p7"
+      ]
+    }
+  ]
+}
