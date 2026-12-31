@@ -40,6 +40,26 @@ _STOP_MODEL_WORDS = {
     w for axis in ("color", "kit") for w in VARIANT_WORDS[axis]
     if not (w.startswith(r"\b") or w.startswith("(?<!") or w.startswith(r"\("))
 }
+_BRAND_DISPLAY: dict[str, str] = {
+    "sk hynix": "SK Hynix",
+    "lg": "LG",
+    "hp": "HP",
+    "dewalt": "DeWalt",
+}
+_MEM_CONTEXT_RE = re.compile(
+    r"\b(ddr3|ddr4|ddr5|lpddr4|lpddr5|rdimm|lrdimm|udimm|sodimm|so-dimm|ecc)\b",
+    re.I,
+)
+_MEM_SPEC_STOP_RE = re.compile(
+    r"^(?:\d{1,4}(?:gb|гб|tb|тб)|ddr[345]l?|lpddr[45]x?|pc[345]l?-?\d{4,5}[a-z]*|"
+    r"\d{3,5}(?:mhz|mt/s|mts)?|ecc|reg|registered|rdimm|lrdimm|udimm|sodimm|so-dimm|"
+    r"dimm|unbuffered|[124]rx\d{1,2}|cl\d{2}|1\.\d+v)$",
+    re.I,
+)
+_MEM_MODIFIER_RE = re.compile(r"\b(ecc|reg|rdimm|udimm|lrdimm|sodimm|so-dimm)\b", re.I)
+_MPN_EXCLUDE_PREFIX_RE = re.compile(r"^(?:ddr|pc|lpddr|usb)", re.I)
+_MPN_UNIT_SUFFIX_RE = re.compile(r"^\d+(?:\.\d+)?(?:mhz|ghz|khz|mt/s|mts|gb|tb|mb|mah|wh|w|v|mm|cm|kg|g)$", re.I)
+_MPN_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+\-/.]*[A-Za-z0-9]$")
 TRANSLIT = str.maketrans({"а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p", "с": "c", "т": "t", "х": "x", "у": "y",
                           "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X", "У": "Y"})
 
@@ -52,13 +72,38 @@ def normalize_model(m: str | None) -> str | None:
 
 def detect_brand(text: str) -> str | None:
     low = text.lower()
-    for brand, info in BRAND_LEXICON.items():
-        for a in info["aliases"]:
-            if re.search(rf"(?<![a-z]){re.escape(a)}(?![a-z])", low):
-                return brand.title() if brand != "dewalt" else "DeWalt"
+    candidates = sorted(
+        ((alias, brand) for brand, info in BRAND_LEXICON.items() for alias in info["aliases"]),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+    for a, brand in candidates:
+        if re.search(rf"(?<![a-z]){re.escape(a)}(?![a-z])", low):
+            return _BRAND_DISPLAY.get(brand, brand.title())
     # heuristic: first capitalized token that is not a model code
     for tok in text.split():
         if tok[:1].isupper() and not re.search(r"\d", tok) and len(tok) > 2:
+            return tok
+    return None
+
+
+def extract_mpn(text: str, brand: str | None = None) -> str | None:
+    t = text
+    if brand:
+        t = re.sub(re.escape(brand), " ", t, flags=re.I)
+    for raw_tok in t.split():
+        tok = raw_tok.strip(",;:()[]{}")
+        if not _MPN_TOKEN_RE.match(tok):
+            continue
+        if _MPN_EXCLUDE_PREFIX_RE.match(tok) or _MPN_UNIT_SUFFIX_RE.match(tok):
+            continue
+        if not (re.search(r"[A-Za-z]", tok) and re.search(r"\d", tok)):
+            continue
+        alnum = re.sub(r"[^A-Za-z0-9]", "", tok)
+        digits = sum(1 for ch in alnum if ch.isdigit())
+        # Strict enough to catch MPNs like M393A4K40BB1-CRC, HMA82GR7AFR8N-UH,
+        # 6ES7214-1AG40-0XB0, 06019H3002, C53UiG+5HPaxD2HPaxD without grabbing WH-1000XM5 (alnum len 9).
+        if len(alnum) >= 10 and digits >= 2:
             return tok
     return None
 
@@ -88,6 +133,7 @@ def extract_model(text: str, brand: str | None) -> tuple[str | None, list[str]]:
             variant_tokens.append(tok)
         seen_axes.add(axis)
 
+    is_memory = bool(_MEM_CONTEXT_RE.search(t_lat))
     for axis, words in VARIANT_WORDS.items():
         for w in words:
             if w.startswith(r"\b") or w.startswith("(?<!") or w.startswith(r"\("):
@@ -99,8 +145,9 @@ def extract_model(text: str, brand: str | None) -> tuple[str | None, list[str]]:
                     unit = (m.group(2) if m.lastindex and m.lastindex >= 2 else "").lower()
                     if unit in ("tb", "тб"):
                         num *= 1024
-                    if "storage_gb" not in seen_axes:
-                        _add_vt("storage_gb", str(num))
+                    target_axis = "capacity_gb" if is_memory else "storage_gb"
+                    if target_axis not in seen_axes:
+                        _add_vt(target_axis, str(num))
                 elif axis == "battery_capacity_ah":
                     try:
                         val = float(m.group(1).replace(",", "."))
@@ -117,6 +164,9 @@ def extract_model(text: str, brand: str | None) -> tuple[str | None, list[str]]:
     m_pack = _KIT_PACK_RE.search(t_lat)
     if m_pack:
         _add_vt("kit", m_pack.group(0).lower().replace(" ", ""))
+    if is_memory:
+        for mod in _MEM_MODIFIER_RE.findall(t_lat):
+            _add_vt("memory_flag", mod.lower())
     codes = MODEL_TOKEN_RE.findall(t_lat)
     if not codes:
         # fallback: strip variant words and take the remainder
@@ -126,11 +176,21 @@ def extract_model(text: str, brand: str | None) -> tuple[str | None, list[str]]:
         rem = re.sub(r"\s+", " ", rem).strip(" ,.-")
         return (rem or None), variant_tokens
     # model = longest contiguous span starting at first code, up to 4 tokens, excluding variant words
-    start = t_lat.find(codes[0])
+    first_code = codes[0]
+    first_alnum = re.sub(r"[^A-Za-z0-9]", "", first_code)
+    first_is_mpn = bool(
+        is_memory
+        and len(first_alnum) >= 8
+        and re.search(r"[A-Za-z]", first_alnum)
+        and re.search(r"\d", first_alnum)
+    )
+    start = t_lat.find(first_code)
     tail = t_lat[start:].split()
     keep = []
-    for tok in tail[:4]:
+    for idx, tok in enumerate(tail[:4]):
         tl = tok.lower().strip(",.")
+        if first_is_mpn and idx > 0 and _MEM_SPEC_STOP_RE.match(tl):
+            break
         if STORAGE_BARE_RE.match(tl) or tl in _STOP_MODEL_WORDS:
             break
         if tl in SERIES_WORDS:
@@ -218,6 +278,8 @@ def understand(name: str, hints: dict | None = None) -> QueryHypothesis:
     for g in ids.gtins:
         text_wo_ids = text_wo_ids.replace(g, " ")
     brand = hints.get("brand") or detect_brand(text_wo_ids)
+    if ids.mpn is None:
+        ids.mpn = extract_mpn(text_wo_ids, brand)
     category, cat_conf = (hints["category"], 1.0) if hints.get("category") else detect_category(text_wo_ids, brand)
     model, variant_tokens = extract_model(text_wo_ids, brand)
     langs = BRAND_LEXICON.get((brand or "").lower(), {}).get("langs", ["en"])

@@ -1,0 +1,191 @@
+id: "electronics/memory"
+extends: "electronics"
+path:
+  - "electronics"
+  - "memory"
+keywords:
+  - "ddr3"
+  - "ddr4"
+  - "ddr5"
+  - "lpddr4"
+  - "lpddr5"
+  - "rdimm"
+  - "lrdimm"
+  - "udimm"
+  - "sodimm"
+  - "so-dimm"
+  - "ecc reg"
+  - "server memory"
+  - "memory module"
+  - "оперативна пам'ять"
+  - "оперативная память"
+  - "модуль пам'яті"
+variant_axes:
+  - "capacity_gb"
+  - "kit"
+discriminative_fields:
+  - "capacity_gb"
+  - "memory_type"
+  - "speed_mts"
+  - "ecc"
+  - "registered"
+  - "rank"
+
+attributes:
+  - key: "capacity_gb"
+    section: "attributes"
+    kind: "number"
+    unit: "GB"
+    synonyms:
+      - "capacity"
+      - "memory capacity"
+      - "size"
+      - "об'єм"
+      - "об'єм пам'яті"
+      - "объем"
+      - "kapazität"
+    tolerance: 0.0
+    range: [1, 1024]
+    variant_specific: true
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "capacity"
+      uk: "об'єм"
+      de: "Kapazität"
+  - key: "memory_type"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "memory type"
+      - "type"
+      - "technology"
+      - "dram type"
+      - "тип пам'яті"
+      - "тип памяти"
+      - "speichertyp"
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "form_factor"
+    section: "attributes"
+    kind: "enum"
+    synonyms:
+      - "form factor"
+      - "module type"
+      - "dimm type"
+      - "форм-фактор"
+      - "формфактор"
+      - "bauform"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "speed_mts"
+    section: "attributes"
+    kind: "number"
+    unit: "MT/s"
+    synonyms:
+      - "speed"
+      - "data rate"
+      - "transfer rate"
+      - "memory speed"
+      - "frequency"
+      - "швидкість"
+      - "частота"
+      - "geschwindigkeit"
+    tolerance: 0.0
+    range: [800, 12800]
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+    human:
+      en: "speed MT/s"
+      uk: "швидкість МТ/с"
+      de: "Geschwindigkeit"
+  - key: "ecc"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "ecc"
+      - "error correction"
+      - "error correcting code"
+      - "корекція помилок"
+      - "коррекция ошибок"
+    weight: 1.0
+    expected_in: ["retail", "datasheet"]
+  - key: "registered"
+    section: "attributes"
+    kind: "bool"
+    synonyms:
+      - "registered"
+      - "reg"
+      - "buffered"
+      - "буферизована"
+      - "регістрова"
+      - "регистровая"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "rank"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "rank"
+      - "ranks"
+      - "rank configuration"
+      - "ранговість"
+      - "ранг"
+    weight: 0.9
+    expected_in: ["retail", "datasheet"]
+  - key: "cas_latency"
+    section: "attributes"
+    kind: "string"
+    synonyms:
+      - "cas latency"
+      - "cl"
+      - "latency"
+      - "timings"
+      - "затримка"
+      - "таймінги"
+      - "тайминги"
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]
+  - key: "voltage_v"
+    section: "attributes"
+    kind: "number"
+    unit: "V"
+    synonyms:
+      - "voltage"
+      - "operating voltage"
+      - "vdd"
+      - "напруга"
+      - "напряжение"
+      - "spannung"
+    tolerance: 0.02
+    range: [0.8, 2.0]
+    weight: 0.7
+    expected_in: ["retail", "datasheet"]
+  - key: "pins"
+    section: "attributes"
+    kind: "number"
+    synonyms:
+      - "pins"
+      - "pin count"
+      - "кількість контактів"
+      - "количество контактов"
+      - "kontakte"
+    tolerance: 0.0
+    range: [144, 288]
+    weight: 0.6
+    expected_in: ["retail", "datasheet"]
+  - key: "kit_modules"
+    section: "attributes"
+    kind: "number"
+    synonyms:
+      - "kit"
+      - "modules"
+      - "module count"
+      - "number of modules"
+      - "кількість модулів"
+      - "количество модулей"
+    tolerance: 0.0
+    range: [1, 16]
+    variant_specific: true
+    weight: 0.8
+    expected_in: ["retail", "datasheet"]

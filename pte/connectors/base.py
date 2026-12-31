@@ -227,6 +227,10 @@ class CircuitBreaker:
         self.count = 0
         self.last_error = None
 
+    def trip(self, reason: str = "") -> None:
+        self.open_until = self._clock() + self.cooldown
+        self.last_error = reason
+
     def failure(self, error: str | None = None) -> None:
         self.count += 1
         self.total_failures += 1
@@ -326,13 +330,21 @@ class ConnectorRegistry:
             self.calls += 1
             retry_delay: float | None = None
             try:
+                if not br.ok():
+                    return []
                 async with limiter.acquire():
+                    if not br.ok():
+                        return []
                     res = await asyncio.wait_for(coro_factory(), self.timeout)
                 br.success()
                 return res
             except Exception as exc:
                 last_exc = exc
                 err_msg = f"{type(exc).__name__}: {exc}"
+                if isinstance(exc, NonRetryableConnectorError) and (
+                    exc.status_code in (202, 401, 403, 451) or "challenge" in err_msg.lower()
+                ):
+                    br.trip(err_msg)
                 retryable = _is_retryable_exception(exc)
                 if retryable and isinstance(exc, RetryableConnectorError) and exc.retry_after is not None:
                     limiter.penalize(exc.retry_after)

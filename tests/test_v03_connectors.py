@@ -622,7 +622,7 @@ def test_duckduckgo_skips_ads_and_raises_on_202_or_anomaly() -> None:
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler_202)) as client:
             c = DuckDuckGoConnector(http_client=client)
-            with pytest.raises(RetryableConnectorError) as exc202:
+            with pytest.raises(NonRetryableConnectorError) as exc202:
                 await c.search(QueryVariant(text="x"))
             assert exc202.value.status_code == 202
 
@@ -631,7 +631,7 @@ def test_duckduckgo_skips_ads_and_raises_on_202_or_anomaly() -> None:
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler_anomaly)) as client:
             c = DuckDuckGoConnector(http_client=client)
-            with pytest.raises(RetryableConnectorError):
+            with pytest.raises(NonRetryableConnectorError):
                 await c.search(QueryVariant(text="x"))
 
     asyncio.run(run())

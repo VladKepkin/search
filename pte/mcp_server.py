@@ -439,8 +439,8 @@ class MCPServer:
 
         tier_a = list(cfg.get("tier_a") or ()) + list(args.get("tier_a") or ())
         tier_b = list(cfg.get("tier_b") or ()) + list(args.get("tier_b") or ())
+        mode = str(args.get("mode") or "standard")
         if not offline:
-            mode = str(args.get("mode") or "standard")
             name = str(args.get("name") or "")
             primary, fallbacks = build_live_connectors(
                 mode=mode,
@@ -451,7 +451,10 @@ class MCPServer:
             connectors.extend(primary)
 
         policy = policy.with_overrides(tiers=fx_tiers, tier_a=tier_a, tier_b=tier_b)
-        registry = ConnectorRegistry(connectors, fallback_connectors=fallbacks)
+        if mode == "fast":
+            registry = ConnectorRegistry(connectors, timeout=5.0, max_retries=0, fallback_connectors=fallbacks)
+        else:
+            registry = ConnectorRegistry(connectors, timeout=8.0, max_retries=1, fallback_connectors=fallbacks)
         fetcher_config = FetcherConfig(
             cache_dir=cache_dir,
             offline=offline,

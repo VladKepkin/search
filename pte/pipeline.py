@@ -461,6 +461,48 @@ class Pipeline:
             )
         return pages
 
+    async def _bounded_search(
+        self,
+        queries: list[QueryVariant],
+        t0: float,
+        trace: Trace,
+        *,
+        label: str = "search",
+        warnings_out: list[str] | None = None,
+    ) -> list[Lead]:
+        if not queries:
+            return []
+        remaining = max(1.5, self.budget.max_seconds - (time.monotonic() - t0))
+        try:
+            return await asyncio.wait_for(self.registry.search_all(queries), timeout=remaining)
+        except asyncio.TimeoutError:
+            msg = f"{label} timed out after {remaining:.1f}s budget"
+            trace.log(msg)
+            if warnings_out is not None:
+                warnings_out.append(msg)
+            return []
+
+    async def _bounded_lookup(
+        self,
+        ids: Identifiers,
+        t0: float,
+        trace: Trace,
+        *,
+        label: str = "lookup",
+        warnings_out: list[str] | None = None,
+    ) -> list[Lead]:
+        if not ids.any():
+            return []
+        remaining = max(1.5, self.budget.max_seconds - (time.monotonic() - t0))
+        try:
+            return await asyncio.wait_for(self.registry.lookup_all(ids), timeout=remaining)
+        except asyncio.TimeoutError:
+            msg = f"{label} timed out after {remaining:.1f}s budget"
+            trace.log(msg)
+            if warnings_out is not None:
+                warnings_out.append(msg)
+            return []
+
     # ---------- R1 ----------
     async def anchor(
         self,
@@ -470,12 +512,21 @@ class Pipeline:
         structured_cache: dict[str, dict[str, Any]] | None = None,
         sink: EventSink | None = None,
         trace_builder: RunTraceBuilder | None = None,
+        t0: float | None = None,
+        warnings_out: list[str] | None = None,
     ) -> tuple[Anchor, list[Page]]:
+        eff_t0 = time.monotonic() if t0 is None else t0
         queries = [v for v in h.variants if v.purpose == "anchor"][:6]
         lookup_ids = _lookup_ids(h.identifiers, h.brand, h.model)
         if sink is not None and trace_builder is not None:
             await self._emit_queries(sink, trace_builder, queries, round_num=0, stage="anchor", category=h.category)
-        leads = await self.registry.search_all(queries) + await self.registry.lookup_all(lookup_ids)
+        anchor_search = await self._bounded_search(
+            queries, eff_t0, trace, label="anchor search", warnings_out=warnings_out
+        )
+        anchor_lookup = await self._bounded_lookup(
+            lookup_ids, eff_t0, trace, label="anchor lookup", warnings_out=warnings_out
+        )
+        leads = anchor_search + anchor_lookup
         for q in queries:
             trace.search_log["_anchor"].append(q.text)
         anchor_urls = [l.url for l in leads][: self.budget.max_pages // 2]
@@ -488,6 +539,7 @@ class Pipeline:
             pages = await self.fetcher.fetch_many(anchor_urls)
         if (
             not self.fetcher.offline
+            and self.budget.max_rounds > 1
             and len(pages) < 2
             and "wayback" not in {c.id for c in self.registry.connectors}
         ):
@@ -499,7 +551,9 @@ class Pipeline:
             if wb_domains:
                 wb = WaybackConnector(wb_domains)
                 self.registry.register(wb)
-                wb_leads = await self.registry.search_all(queries[:3])
+                wb_leads = await self._bounded_search(
+                    queries[:3], eff_t0, trace, label="wayback search", warnings_out=warnings_out
+                )
                 seen_urls = {p.url for p in pages}
                 wb_urls = [l.url for l in wb_leads if normalize_url(l.url) not in seen_urls]
                 if wb_urls:
@@ -825,12 +879,22 @@ class Pipeline:
         *,
         run_id: str | None = None,
         extra: dict[str, ResolvedField] | None = None,
+        extra_warnings: list[str] | None = None,
     ) -> Output:
         rid = run_id or ("run_" + uuid.uuid4().hex[:12])
         warnings = cross_field(fields, trace.events, claims=claims)
         identity = self._identity(anchor, pages, lead_hints, trace)
         warnings += check_identity(identity, trace.events)
-        warnings += [f"connector {c} failed" for c in sorted(self.registry.failed)]
+        if extra_warnings:
+            warnings.extend(extra_warnings)
+        for c in sorted(self.registry.failed):
+            err = self.registry.errors.get(c)
+            warnings.append(f"connector {c} failed: {err}" if err else f"connector {c} failed")
+        if len(pages) == 0 and self.registry.failed:
+            warnings.append(
+                "all web search connectors failed; configure SEARXNG_URL or a search API key "
+                "(BRAVE_API_KEY / SERPER_API_KEY / TAVILY_API_KEY / EXA_API_KEY)"
+            )
         core = {k: v for k, v in fields.items() if k in specs and specs[k].section == "core"}
         attrs = {k: v for k, v in fields.items() if k in specs and specs[k].section == "attributes"}
         for key, spec in specs.items():
@@ -1013,6 +1077,7 @@ class Pipeline:
         penalized_urls: set[str] = set()
         logged_neg_urls: set[str] = set()
         template_stats: dict[tuple[str, str], list[int]] = {}
+        extra_warnings: list[str] = []
         trace = Trace()
         run_id = "run_" + uuid.uuid4().hex[:12]
 
@@ -1153,7 +1218,13 @@ class Pipeline:
                             sink, trace_builder, hq, round_num=1, stage="refresh", template_stats=template_stats, category=h.category
                         )
                         lookup_ids = _lookup_ids(anchor.identifiers, anchor.brand, anchor.model)
-                        leads = await self.registry.search_all(hq) + await self.registry.lookup_all(lookup_ids)
+                        ref_search = await self._bounded_search(
+                            hq, t0, trace, label="refresh search", warnings_out=extra_warnings
+                        )
+                        ref_lookup = await self._bounded_lookup(
+                            lookup_ids, t0, trace, label="refresh lookup", warnings_out=extra_warnings
+                        )
+                        leads = ref_search + ref_lookup
                         lead_hints: dict[str, str | None] = {normalize_url(l.url): l.tier_hint for l in leads}
                         urls = [l.url for l in leads][: self.budget.max_pages]
                         pages = await self._fetch_pages(
@@ -1236,6 +1307,7 @@ class Pipeline:
                             cost_t0,
                             run_id=run_id,
                             extra=extra_fields,
+                            extra_warnings=extra_warnings,
                         )
                         out.identity = dict(prev_out.identity)
                         trace_builder.warnings = list(out.warnings)
@@ -1291,7 +1363,13 @@ class Pipeline:
             # Standard full pipeline
             await sink.emit("stage_changed", {"stage": "anchor"}, stage="anchor")
             anchor, pages = await self.anchor(
-                h, trace, structured_cache=st_cache, sink=sink, trace_builder=trace_builder
+                h,
+                trace,
+                structured_cache=st_cache,
+                sink=sink,
+                trace_builder=trace_builder,
+                t0=t0,
+                warnings_out=extra_warnings,
             )
             lead_hints = {}
             await sink.emit("stage_changed", {"stage": "harvest"}, stage="harvest")
@@ -1300,7 +1378,13 @@ class Pipeline:
                 sink, trace_builder, hq, round_num=1, stage="harvest", template_stats=template_stats, category=h.category
             )
             lookup_ids = _lookup_ids(anchor.identifiers, anchor.brand, anchor.model)
-            leads = await self.registry.search_all(hq) + await self.registry.lookup_all(lookup_ids)
+            harvest_search = await self._bounded_search(
+                hq, t0, trace, label="harvest search", warnings_out=extra_warnings
+            )
+            harvest_lookup = await self._bounded_lookup(
+                lookup_ids, t0, trace, label="harvest lookup", warnings_out=extra_warnings
+            )
+            leads = harvest_search + harvest_lookup
             for l in leads:
                 lead_hints[normalize_url(l.url)] = l.tier_hint
             seen_urls = {p.url for p in pages}
@@ -1421,7 +1505,9 @@ class Pipeline:
                 await self._emit_queries(
                     sink, trace_builder, queries, round_num=rounds + 1, stage="harvest", template_stats=template_stats, category=h.category
                 )
-                new_leads = await self.registry.search_all(queries)
+                new_leads = await self._bounded_search(
+                    queries, t0, trace, label=f"round {rounds + 1} search", warnings_out=extra_warnings
+                )
                 for l in new_leads:
                     lead_hints.setdefault(normalize_url(l.url), l.tier_hint)
                 urls = [l.url for l in new_leads if l.url not in {p.url for p in pages}]
@@ -1549,6 +1635,7 @@ class Pipeline:
                 cost_t0,
                 run_id=run_id,
                 extra=extra_fields,
+                extra_warnings=extra_warnings,
             )
 
             # learn: ledger update

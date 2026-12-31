@@ -30,6 +30,7 @@ UNIT_TABLE: dict[str, tuple[str, float]] = {
     "wh": ("Wh", 1), "вт·год": ("Wh", 1),
     # frequency
     "hz": ("Hz", 1), "гц": ("Hz", 1), "khz": ("Hz", 1000), "mhz": ("Hz", 1_000_000), "ghz": ("Hz", 1_000_000_000),
+    "mt/s": ("MT/s", 1.0), "mts": ("MT/s", 1.0),
     # acoustics & electrical
     "db": ("dB", 1), "dba": ("dB", 1), "дб": ("dB", 1),
     "ohm": ("ohm", 1), "ω": ("ohm", 1), "ом": ("ohm", 1),

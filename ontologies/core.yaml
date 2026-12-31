@@ -231,6 +231,41 @@ enums:
       - "tws"
       - "earbuds"
       - "внутрішньоканальні"
+  memory_type:
+    ddr3:
+      - "ddr3"
+      - "ddr3l"
+    ddr4:
+      - "ddr4"
+      - "ddr4l"
+    ddr5:
+      - "ddr5"
+    lpddr4:
+      - "lpddr4"
+      - "lpddr4x"
+    lpddr5:
+      - "lpddr5"
+      - "lpddr5x"
+  form_factor:
+    rdimm:
+      - "rdimm"
+      - "r-dimm"
+      - "registered dimm"
+      - "ecc reg"
+    lrdimm:
+      - "lrdimm"
+      - "lr-dimm"
+      - "load reduced dimm"
+    udimm:
+      - "udimm"
+      - "u-dimm"
+      - "unbuffered dimm"
+    sodimm:
+      - "sodimm"
+      - "so-dimm"
+      - "so dimm"
+    dimm:
+      - "dimm"
 
 brands:
   bosch:
@@ -349,3 +384,27 @@ brands:
     aliases: ["google", "pixel"]
     langs: ["en"]
     domains: ["store.google.com", "support.google.com"]
+  sk hynix:
+    aliases: ["sk hynix", "skhynix", "hynix"]
+    langs: ["en", "ko"]
+    domains: ["skhynix.com", "product.skhynix.com"]
+  micron:
+    aliases: ["micron"]
+    langs: ["en"]
+    domains: ["micron.com"]
+  crucial:
+    aliases: ["crucial"]
+    langs: ["en"]
+    domains: ["crucial.com"]
+  kingston:
+    aliases: ["kingston"]
+    langs: ["en"]
+    domains: ["kingston.com"]
+  corsair:
+    aliases: ["corsair"]
+    langs: ["en"]
+    domains: ["corsair.com"]
+  g.skill:
+    aliases: ["g.skill", "gskill"]
+    langs: ["en"]
+    domains: ["gskill.com"]

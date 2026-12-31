@@ -7,7 +7,7 @@ import httpx
 from selectolax.parser import HTMLParser
 
 from ..models import Identifiers, Lead, QueryVariant
-from .base import RetryableConnectorError, check_response, http_client_scope
+from .base import NonRetryableConnectorError, check_response, http_client_scope
 
 BROWSER_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -45,25 +45,32 @@ class DuckDuckGoConnector:
     max_concurrency = 1
     min_interval_sec = 1.2
 
-    def __init__(self, max_results: int = 10, *, http_client: httpx.AsyncClient | None = None):
+    def __init__(self, max_results: int = 10, timeout: float = 8.0, *, http_client: httpx.AsyncClient | None = None):
         self.max_results = max_results
+        self.timeout = timeout
         self.http_client = http_client
 
     async def _search(self, text: str) -> list[Lead]:
         async with http_client_scope(
             self.http_client,
-            timeout=12.0,
+            timeout=self.timeout,
             headers={"User-Agent": BROWSER_UA},
             follow_redirects=True,
         ) as c:
             r = await c.post("https://html.duckduckgo.com/html/", data={"q": text})
         if r.status_code == 202:
-            raise RetryableConnectorError("DuckDuckGo returned HTTP 202 (rate-limited/challenge)", status_code=202)
+            raise NonRetryableConnectorError(
+                f"DuckDuckGo anti-bot challenge (HTTP {r.status_code})",
+                status_code=r.status_code,
+            )
         check_response(r)
         body = r.text
         low = body.lower()
         if "anomaly-modal" in low or "challenge-form" in low:
-            raise RetryableConnectorError("DuckDuckGo returned anti-bot challenge page", status_code=r.status_code)
+            raise NonRetryableConnectorError(
+                f"DuckDuckGo anti-bot challenge (HTTP {r.status_code})",
+                status_code=r.status_code,
+            )
 
         tree = HTMLParser(body)
         out: list[Lead] = []
