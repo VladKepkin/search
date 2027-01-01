@@ -45,6 +45,23 @@ UNIT_TABLE: dict[str, tuple[str, float]] = {
     "ms": ("ms", 1), "мс": ("ms", 1),
     "mbps": ("Mbps", 1), "gbps": ("Mbps", 1000),
     "h": ("h", 1), "hr": ("h", 1), "hrs": ("h", 1), "hour": ("h", 1), "hours": ("h", 1), "годин": ("h", 1), "години": ("h", 1),
+    # current -> A
+    "a": ("A", 1), "а": ("A", 1), "amp": ("A", 1), "amps": ("A", 1), "ampere": ("A", 1), "ампер": ("A", 1),
+    "ma": ("A", 0.001), "ма": ("A", 0.001),
+    # pressure -> bar
+    "bar": ("bar", 1), "бар": ("bar", 1), "psi": ("bar", 0.0689476),
+    "mpa": ("bar", 10.0), "мпа": ("bar", 10.0), "kpa": ("bar", 0.01), "кпа": ("bar", 0.01),
+    # rotational speed alias
+    "r/min": ("rpm", 1),
+    # force -> kN
+    "n": ("kN", 0.001), "н": ("kN", 0.001),
+    # bus width / data rate
+    "bit": ("bit", 1), "bits": ("bit", 1), "біт": ("bit", 1), "бит": ("bit", 1),
+    "gb/s": ("GB/s", 1), "гб/с": ("GB/s", 1), "gt/s": ("GT/s", 1),
+    # flow / light / percent
+    "l/min": ("L/min", 1), "л/хв": ("L/min", 1), "л/мин": ("L/min", 1),
+    "lm": ("lm", 1), "лм": ("lm", 1), "lumen": ("lm", 1), "lumens": ("lm", 1),
+    "%": ("%", 1),
 }
 
 # convert between canonical units when the target differs (e.g. in -> mm)
@@ -55,9 +72,11 @@ CROSS: dict[tuple[str, str], float] = {
     ("Ah", "mAh"): 1000,
     ("GB", "TB"): 1 / 1024,
     ("TB", "GB"): 1024,
+    ("GB/s", "Mbps"): 8000.0,
+    ("Mbps", "GB/s"): 1 / 8000.0,
 }
 
-NUM_RE = re.compile(r"(?<![\w.,])([-+]?\d+(?:[ ,.\u00a0]\d{3})*(?:[.,]\d+)?)(?!\d)\s*(min[\-−]1|n\.m|mm/s|[A-Za-zА-Яа-яЁёіІїЇєЄ°ωΩ·⁻¹/\"″]{0,8})")
+NUM_RE = re.compile(r"(?<![\w.,])([-+]?\d+(?:[ ,.\u00a0]\d{3})*(?:[.,]\d+)?)(?!\d)\s*(min[\-−]1|n\.m|mm/s|[A-Za-zА-Яа-яЁёіІїЇєЄ°ωΩ·⁻¹/%\"″]{0,8})")
 RANGE_SEP_RE = re.compile(r"(?<=\d)\s*[-–—−]\s*(?=\d)")
 MAX_PICK_FIELDS = frozenset({"no_load_speed_rpm"})
 
@@ -94,6 +113,11 @@ def parse_quantity(raw: str, spec: AttrSpec) -> tuple[float, str] | None:
     returns the maximum value across the range.
     """
     text = RANGE_SEP_RE.sub(" – ", nfkc(raw).lower())
+    text = re.sub(
+        r"(?<=\d)-(?=(?:bit|bits|nm|mm|cm|kg|gb|tb|mb|hz|khz|mhz|ghz|wh|mah|ah|db|bar|psi|rpm|fps|lm|nits|біт|бит)\b)",
+        " ",
+        text,
+    )
     pick_max = spec.key in MAX_PICK_FIELDS
     best: tuple[float, str] | None = None
     unit_vals: list[tuple[float, str, float]] = []

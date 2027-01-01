@@ -196,9 +196,26 @@ def compact_identity(idn: dict[str, Any], category: str) -> dict[str, Any]:
     }
 
 
-def build_holes(fields: dict[str, ResolvedField], specs: dict[str, AttrSpec]) -> list[AttrSpec]:
+_GENERIC_NOISE_HOLES = frozenset({
+    "color",
+    "in_the_box",
+    "country_of_origin",
+    "length_mm",
+    "width_mm",
+    "height_mm",
+})
+
+
+def build_holes(
+    fields: dict[str, ResolvedField],
+    specs: dict[str, AttrSpec],
+    category: str | None = None,
+) -> list[AttrSpec]:
+    skip_noise = category == "generic"
     ranked: list[tuple[float, AttrSpec]] = []
     for key, spec in specs.items():
+        if skip_noise and key in _GENERIC_NOISE_HOLES:
+            continue
         rf = fields.get(key)
         if rf is None or rf.status in ("unknown", "single_source", "conflict"):
             ranked.append((spec.weight * (1.0 - (rf.confidence if rf else 0.0)), spec))
@@ -423,7 +440,7 @@ async def submit_claims(session: Session, claims_in: list[dict[str, Any]]) -> di
 
         remaining_holes = [
             f"{s.section}.{s.key}"
-            for s in build_holes(session.fields, session.specs)
+            for s in build_holes(session.fields, session.specs, category=session.anchor.category)
         ]
         return {
             "session_id": session.session_id,

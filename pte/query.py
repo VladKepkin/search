@@ -2,10 +2,18 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from .gtin import find_gtins, normalize_gtin
 from .models import Identifiers, QueryHypothesis, QueryVariant
-from .ontology import BRAND_LEXICON, CATEGORIES, AttrSpec, brand_domains, specs_for
+from .ontology import (
+    BRAND_LEXICON,
+    CATEGORIES,
+    AttrSpec,
+    brand_domains,
+    detect_category as _ontology_detect_category,
+    specs_for,
+)
 
 ASIN_RE = re.compile(r"\b(B0[A-Z0-9]{8})\b")
 MODEL_TOKEN_RE = re.compile(r"[A-Za-z]{1,6}[- ]?\d{1,5}[A-Za-z0-9\-/.]*|\d+[A-Za-z][A-Za-z0-9\-/.]{2,}")
@@ -45,6 +53,11 @@ _BRAND_DISPLAY: dict[str, str] = {
     "lg": "LG",
     "hp": "HP",
     "dewalt": "DeWalt",
+    "skf": "SKF",
+    "nvidia": "NVIDIA",
+    "amd": "AMD",
+    "delonghi": "DeLonghi",
+    "msi": "MSI",
 }
 _MEM_CONTEXT_RE = re.compile(
     r"\b(ddr3|ddr4|ddr5|lpddr4|lpddr5|rdimm|lrdimm|udimm|sodimm|so-dimm|ecc)\b",
@@ -108,14 +121,8 @@ def extract_mpn(text: str, brand: str | None = None) -> str | None:
     return None
 
 
-def detect_category(text: str, brand: str | None) -> tuple[str, float]:
-    low = text.lower()
-    best, score = "generic", 0.0
-    for cat, info in CATEGORIES.items():
-        hits = sum(1 for k in info["keywords"] if k in low)
-        if hits > score:
-            best, score = cat, hits
-    return best, min(1.0, 0.5 + 0.25 * score) if score else 0.3
+def detect_category(text: str, brand: str | None = None) -> tuple[str, float]:
+    return _ontology_detect_category(text, brand)
 
 
 def extract_model(text: str, brand: str | None) -> tuple[str | None, list[str]]:
@@ -312,4 +319,33 @@ def hole_queries(
         out.append(QueryVariant(text=f'"{mpn}" {words.get("en", field_key)}', purpose="hole", lang="en", target_field=field_key, template_id="hole_mpn_field"))
     if spec and "datasheet" in spec.expected_in:
         out.append(QueryVariant(text=f"{brand or ''} {model} datasheet".strip(), purpose="hole", lang="en", target_field=field_key, template_id="hole_datasheet"))
+    return out
+
+
+def generic_discovery_queries(
+    brand: str | None,
+    model: str,
+    mpn: str | None = None,
+    langs: Sequence[str] = ("en",),
+) -> list[QueryVariant]:
+    head = " ".join(x for x in (brand, model) if x).strip() or model
+    out = [
+        QueryVariant(
+            text=f"{head} specifications datasheet pdf",
+            purpose="hole",
+            lang="en",
+            target_field=None,
+            template_id="hole_generic_discovery",
+        )
+    ]
+    if mpn and normalize_model(mpn) != normalize_model(model):
+        out.append(
+            QueryVariant(
+                text=f'"{mpn}" specifications datasheet pdf',
+                purpose="hole",
+                lang="en",
+                target_field=None,
+                template_id="hole_generic_mpn_discovery",
+            )
+        )
     return out

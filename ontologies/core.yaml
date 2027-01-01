@@ -408,3 +408,23 @@ brands:
     aliases: ["g.skill", "gskill"]
     langs: ["en"]
     domains: ["gskill.com"]
+  nvidia:
+    aliases: ["nvidia", "geforce", "rtx", "quadro"]
+    langs: ["en"]
+    domains: ["nvidia.com"]
+  amd:
+    aliases: ["amd", "radeon", "ryzen", "epyc"]
+    langs: ["en"]
+    domains: ["amd.com"]
+  delonghi:
+    aliases: ["delonghi", "de'longhi", "de longhi"]
+    langs: ["en", "it", "de", "uk"]
+    domains: ["delonghi.com"]
+  shimano:
+    aliases: ["shimano"]
+    langs: ["en", "ja"]
+    domains: ["bike.shimano.com", "shimano.com"]
+  msi:
+    aliases: ["msi", "micro-star"]
+    langs: ["en"]
+    domains: ["msi.com"]

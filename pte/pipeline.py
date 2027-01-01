@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from .calibration import apply_calibration_to_field
 from .connectors import WaybackConnector, target_wayback_domains
@@ -64,8 +65,16 @@ from .ontology import (
     spec_index,
     synonym_index,
 )
+from .open_attrs import (
+    OpenAttrCluster,
+    OpenObservation,
+    canonicalize_open_key,
+    cluster_open_attributes,
+    extract_unit_from_key,
+    parse_open_value,
+)
 from .policy import DomainPolicy
-from .query import hole_queries, normalize_model, understand
+from .query import generic_discovery_queries, hole_queries, normalize_model, understand
 from .storage.base import ProductRecord, PTEStorage, RunRecord, make_canonical_alias, normalize_query_alias
 from .truth import (
     Ledger,
@@ -111,6 +120,8 @@ class PipelineConfig:
     pkg_ttl_seconds: float = 7 * 86400.0
     refresh: bool = False
     collect_extra: bool = True
+    open_attributes: bool = True
+    open_attributes_mode: Literal["auto", "attributes", "extra"] = "auto"
     custom_schema: Any = None
     enable_judge: bool = False
     on_event: Any = None
@@ -315,6 +326,59 @@ def _reject_reason_from_match(m: EntityMatch) -> str:
     if any(v in ("conflict_head", "conflict_body") for v in m.axes_verdict.values()):
         return "variant_mismatch"
     return "low_match"
+
+
+_GENERIC_NOISY_CORE_HOLES: frozenset[str] = frozenset({
+    "color",
+    "in_the_box",
+    "country_of_origin",
+    "length_mm",
+    "width_mm",
+    "height_mm",
+})
+
+
+def _norm_match_key(k: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", k.lower())).strip()
+
+
+def _build_open_observation(
+    raw_key: str,
+    raw_val: str,
+    *,
+    url: str,
+    domain: str,
+    tier: str,
+    extractor: str,
+    span: str,
+) -> OpenObservation | None:
+    norm_key = normalize_extra_key(raw_key)
+    if not norm_key:
+        return None
+    hint_unit = extract_unit_from_key(raw_key)
+    parsed = parse_open_value(raw_val, key_unit_hint=hint_unit)
+    if parsed is None:
+        return None
+    val, unit, dim, kind = parsed
+    canon_key, is_universal = canonicalize_open_key(raw_key, norm_key=norm_key)
+    if not canon_key:
+        return None
+    return OpenObservation(
+        raw_key=raw_key.strip(),
+        norm_key=norm_key,
+        canon_key=canon_key,
+        raw_value=raw_val.strip(),
+        value=val,
+        unit=unit,
+        dimension=dim,
+        kind=kind,
+        url=url,
+        domain=domain,
+        tier=tier,
+        extractor=extractor,
+        span=span,
+        is_universal=is_universal,
+    )
 
 
 _ALL_BRAND_DOMAINS: frozenset[str] = frozenset(
@@ -632,6 +696,14 @@ class Pipeline:
             self.on_event("anchor_found", anchor.model_dump())
         return anchor, pages
 
+    def _open_target_section(self, category: str) -> Literal["attributes", "extra"]:
+        mode = self.config.open_attributes_mode
+        if mode == "attributes":
+            return "attributes"
+        if mode == "auto" and category == "generic":
+            return "attributes"
+        return "extra"
+
     @staticmethod
     def _text_mentions_spec(low_text: str, spec: AttrSpec) -> bool:
         terms = list(spec.synonyms) + list(spec.human.values()) + [spec.key.replace("_", " ")]
@@ -656,13 +728,73 @@ class Pipeline:
         custom_specs: list[AttrSpec] | None = None,
         extra_claims_out: list[Claim] | None = None,
         extra_raw_keys_out: dict[str, str] | None = None,
+        open_obs_out: list[OpenObservation] | None = None,
         sink: EventSink | None = None,
         trace_builder: RunTraceBuilder | None = None,
     ) -> tuple[list[Claim], list[dict], list[dict]]:
         specs = spec_index(anchor.category, extra_specs=custom_specs)
         syn = synonym_index(anchor.category, extra_specs=custom_specs)
+        exact_synonyms: set[str] = {_norm_match_key(s) for s, _ in syn}
         claims: list[Claim] = []
         offers, images = [], []
+
+        def _record_open_candidate(
+            key: str,
+            raw: str,
+            span: str,
+            conf: float,
+            ext: str,
+            explicit_ctx: str | None,
+            p: Page,
+            m: EntityMatch,
+            tier: Tier,
+            spec_w: float,
+            kind: str,
+        ) -> None:
+            if not (
+                (extra_claims_out is not None or open_obs_out is not None)
+                and (self.config.collect_extra or self.config.open_attributes)
+                and is_valid_extra_candidate(key, raw, span, extractor=ext, page_kind=kind, tier=tier)
+            ):
+                return
+            norm_key = normalize_extra_key(key)
+            if not norm_key or norm_key in specs:
+                return
+            if extra_claims_out is not None and self.config.collect_extra:
+                extra_claims_out.append(
+                    Claim(
+                        field=norm_key,
+                        value=raw.strip(),
+                        unit=None,
+                        raw=raw,
+                        span=span,
+                        context=explicit_ctx,
+                        url=p.url,
+                        domain=p.domain,
+                        tier=tier,
+                        extractor=ext,
+                        extractor_confidence=conf,
+                        entity_match=m.score,
+                        variant_ok=m.variant_ok,
+                        snapshot=p.snapshot,
+                        fetched_at=p.fetched_at,
+                        page_specificity=spec_w,
+                    )
+                )
+                if extra_raw_keys_out is not None:
+                    extra_raw_keys_out.setdefault(norm_key, key.strip())
+            if open_obs_out is not None and self.config.open_attributes:
+                obs = _build_open_observation(
+                    key,
+                    raw,
+                    url=p.url,
+                    domain=p.domain,
+                    tier=tier,
+                    extractor=ext,
+                    span=span,
+                )
+                if obs is not None:
+                    open_obs_out.append(obs)
         ordered = sorted(
             pages,
             key=lambda p: (-TIER_PRIOR[self.policy.tier_for(p, hints.get(normalize_url(p.url)))], -(p.mime == "application/pdf")),
@@ -753,40 +885,16 @@ class Pipeline:
                                     continue
                                 raw_pairs.append((c["field"], c["raw"], evidence, 0.7, ext_id, c.get("context")))
             for key, raw, span, conf, ext, explicit_ctx in raw_pairs:
-                spec = specs.get(key) or map_key(key, syn)
+                exact_spec = specs.get(key)
+                spec = exact_spec or map_key(key, syn)
                 if spec is None:
-                    if (
-                        extra_claims_out is not None
-                        and self.config.collect_extra
-                        and is_valid_extra_candidate(key, raw, span, extractor=ext, page_kind=kind, tier=tier)
-                    ):
-                        norm_key = normalize_extra_key(key)
-                        if norm_key and norm_key not in specs:
-                            extra_claims_out.append(
-                                Claim(
-                                    field=norm_key,
-                                    value=raw.strip(),
-                                    unit=None,
-                                    raw=raw,
-                                    span=span,
-                                    context=explicit_ctx,
-                                    url=p.url,
-                                    domain=p.domain,
-                                    tier=tier,
-                                    extractor=ext,
-                                    extractor_confidence=conf,
-                                    entity_match=m.score,
-                                    variant_ok=m.variant_ok,
-                                    snapshot=p.snapshot,
-                                    fetched_at=p.fetched_at,
-                                    page_specificity=spec_w,
-                                )
-                            )
-                            if extra_raw_keys_out is not None:
-                                extra_raw_keys_out.setdefault(norm_key, key.strip())
+                    _record_open_candidate(key, raw, span, conf, ext, explicit_ctx, p, m, tier, spec_w, kind)
                     continue
                 nv = normalize_value(raw, spec)
                 if nv is None:
+                    # Rescue compound keys that matched fuzzily via map_key but failed unit/type normalization
+                    if exact_spec is None and _norm_match_key(key) not in exact_synonyms:
+                        _record_open_candidate(key, raw, span, conf, ext, explicit_ctx, p, m, tier, spec_w, kind)
                     continue
                 value, unit = nv
                 ctx = explicit_ctx if explicit_ctx is not None else context_of(key, raw)
@@ -850,14 +958,245 @@ class Pipeline:
                 resolved[ekey] = rf
         return resolved
 
+    # ---------- open-attribute resolution ----------
+    def _resolve_open_attributes(
+        self,
+        open_obs: list[OpenObservation],
+        extra_claims: list[Claim],
+        penalized_urls: set[str],
+        category: str,
+        base_claims: list[Claim],
+        base_specs: dict[str, AttrSpec],
+        pages: list[Page],
+        *,
+        source_w_out: dict[str, float] | None = None,
+        cluster_reasons_out: dict[str, set[str]] | None = None,
+        extra_raw_keys_out: dict[str, str] | None = None,
+    ) -> tuple[dict[str, ResolvedField], dict[str, AttrSpec], list[Claim], dict[str, ResolvedField]]:
+        """Cluster and resolve open attributes.
+
+        Returns ``(fields, promoted_specs, promoted_claims, extra_fields)``:
+        - When ``_open_target_section(category) == "attributes"``: runs joint CRH
+          ``truth_discovery(base_claims + open_claims, {**base_specs, **open_specs}, ...)``
+          and promotes open fields with ``status != "unknown"`` into ``fields``/``promoted_specs``.
+        - When ``_open_target_section(category) == "extra"``: votes ``base_claims`` alone
+          without open-attribute influence and puts resolved open fields with
+          ``status != "unknown"`` into ``extra_fields``.
+        """
+        page_texts = {p.url: p.text for p in pages}
+        pages_by_url = {p.url: p for p in pages}
+        filtered_obs = [obs for obs in open_obs if obs.url not in penalized_urls]
+        filtered_extra = [c for c in extra_claims if c.url not in penalized_urls]
+
+        if not self.config.open_attributes:
+            reasons: dict[str, set[str]] = {}
+            clusters_map = assign_clusters(
+                base_claims + filtered_extra,
+                page_texts=page_texts,
+                policy=self.policy,
+                reasons_out=reasons,
+            )
+            for c in base_claims:
+                c.independence_cluster = clusters_map.get(c.url)
+            for c in filtered_extra:
+                c.independence_cluster = clusters_map.get(c.url)
+            if cluster_reasons_out is not None:
+                cluster_reasons_out.clear()
+                cluster_reasons_out.update(reasons)
+            local_w: dict[str, float] = {}
+            base_fields = truth_discovery(
+                base_claims,
+                base_specs,
+                self.ledger,
+                category,
+                weights_out=local_w,
+                calibrator=self.config.calibrator,
+            )
+            if source_w_out is not None:
+                source_w_out.clear()
+                source_w_out.update(local_w)
+            extra_fields = self._resolve_extra(filtered_extra, penalized_urls, category, local_w)
+            return base_fields, {}, [], extra_fields
+
+        target_section = self._open_target_section(category)
+        open_clusters: list[OpenAttrCluster] = (
+            cluster_open_attributes(filtered_obs, section=target_section) if filtered_obs else []
+        )
+
+        # Preserve extraction metadata from extra_claims where available
+        meta_by_key: dict[tuple[str, str, str], Claim] = {}
+        meta_by_url_raw: dict[tuple[str, str], Claim] = {}
+        for ec in filtered_extra:
+            rk = ec.raw.strip()
+            meta_by_key[(ec.url, ec.field, rk)] = ec
+            meta_by_url_raw[(ec.url, rk)] = ec
+
+        open_specs: dict[str, AttrSpec] = {}
+        open_claims_by_key: dict[str, list[Claim]] = {}
+        open_claims: list[Claim] = []
+        for cluster in open_clusters:
+            ckey = cluster.canonical_key
+            if ckey in base_specs:
+                continue
+            c_list: list[Claim] = []
+            for obs in cluster.observations:
+                nv = normalize_value(obs.raw_value, cluster.spec)
+                if nv is not None:
+                    val, unit = nv
+                elif cluster.spec.kind == "string":
+                    val, unit = obs.raw_value, None
+                elif obs.kind == cluster.spec.kind and obs.unit == cluster.spec.unit:
+                    val, unit = obs.value, obs.unit
+                else:
+                    continue
+                meta_c = meta_by_key.get((obs.url, obs.norm_key, obs.raw_value)) or meta_by_url_raw.get(
+                    (obs.url, obs.raw_value)
+                )
+                if meta_c is not None:
+                    claim = meta_c.model_copy(update={"field": ckey, "value": val, "unit": unit})
+                else:
+                    page = pages_by_url.get(obs.url)
+                    claim = Claim(
+                        field=ckey,
+                        value=val,
+                        unit=unit,
+                        raw=obs.raw_value,
+                        span=obs.span or obs.raw_value,
+                        context=None,
+                        url=obs.url,
+                        domain=obs.domain,
+                        tier=obs.tier,
+                        extractor=obs.extractor,
+                        extractor_confidence=0.85,
+                        entity_match=0.8,
+                        variant_ok=True,
+                        snapshot=page.snapshot if page else "",
+                        fetched_at=page.fetched_at if page else now_iso(),
+                        page_specificity=1.0,
+                    )
+                c_list.append(claim)
+            if not c_list:
+                continue
+            open_specs[ckey] = cluster.spec
+            open_claims_by_key[ckey] = c_list
+            open_claims.extend(c_list)
+            if extra_raw_keys_out is not None and cluster.observations:
+                extra_raw_keys_out.setdefault(ckey, cluster.observations[0].raw_key)
+
+        reasons = {}
+        clusters_map = assign_clusters(
+            base_claims + open_claims,
+            page_texts=page_texts,
+            policy=self.policy,
+            reasons_out=reasons,
+        )
+        for c in base_claims:
+            c.independence_cluster = clusters_map.get(c.url)
+        for c in open_claims:
+            c.independence_cluster = clusters_map.get(c.url)
+        if cluster_reasons_out is not None:
+            cluster_reasons_out.clear()
+            cluster_reasons_out.update(reasons)
+
+        local_w = {}
+        if target_section == "attributes":
+            joint_specs = {**base_specs, **open_specs}
+            joint_claims = base_claims + open_claims
+            joint_fields = truth_discovery(
+                joint_claims,
+                joint_specs,
+                self.ledger,
+                category,
+                weights_out=local_w,
+                calibrator=self.config.calibrator,
+            )
+            if source_w_out is not None:
+                source_w_out.clear()
+                source_w_out.update(local_w)
+            promoted_specs: dict[str, AttrSpec] = {}
+            out_fields: dict[str, ResolvedField] = {k: v for k, v in joint_fields.items() if k in base_specs}
+            for key, spec in open_specs.items():
+                rf = joint_fields.get(key)
+                if rf is not None and rf.status != "unknown":
+                    out_fields[key] = rf
+                    promoted_specs[key] = spec
+            promoted_claims = [c for c in open_claims if c.field in promoted_specs]
+            return out_fields, promoted_specs, promoted_claims, {}
+
+        # target_section == "extra": keep base core/attributes completely isolated
+        base_fields = truth_discovery(
+            base_claims,
+            base_specs,
+            self.ledger,
+            category,
+            weights_out=local_w,
+            calibrator=self.config.calibrator,
+        )
+        if source_w_out is not None:
+            source_w_out.clear()
+            source_w_out.update(local_w)
+        extra_fields: dict[str, ResolvedField] = {}
+        for key, spec in sorted(open_specs.items()):
+            rf = resolve_field(spec, open_claims_by_key[key], self.ledger, category, local_w)
+            if self.config.calibrator is not None:
+                rf = apply_calibration_to_field(rf, self.config.calibrator)
+            if rf.status != "unknown":
+                extra_fields[key] = rf
+        return base_fields, {}, [], extra_fields
+
     # ---------- R3 ----------
-    def holes(self, fields: dict[str, ResolvedField], specs: dict[str, AttrSpec]) -> list[AttrSpec]:
-        out = []
+    def holes(
+        self,
+        fields: dict[str, ResolvedField],
+        specs: dict[str, AttrSpec],
+        *,
+        category: str | None = None,
+        custom_specs: list[AttrSpec] | None = None,
+        open_fields: dict[str, ResolvedField] | None = None,
+        open_specs: dict[str, AttrSpec] | None = None,
+    ) -> list[AttrSpec]:
+        if category != "generic":
+            out = []
+            for key, spec in specs.items():
+                rf = fields.get(key)
+                if rf is None or rf.status in ("unknown", "single_source", "conflict"):
+                    out.append((spec.weight * (1 - (rf.confidence if rf else 0.0)), spec))
+            return [s for _, s in sorted(out, key=lambda t: -t[0])]
+
+        custom_keys = {cs.key for cs in (custom_specs or ())}
+        priority1: list[tuple[float, AttrSpec]] = []
+        priority2: list[tuple[float, AttrSpec]] = []
+        seen_keys: set[str] = set()
+
+        for cs in (custom_specs or ()):
+            rf = fields.get(cs.key)
+            if rf is None or rf.status != "verified":
+                priority1.append((cs.weight * (1 - (rf.confidence if rf else 0.0)), cs))
+                seen_keys.add(cs.key)
+
+        eff_open_specs = open_specs or {}
+        eff_open_fields = open_fields or {}
+        for key, spec in eff_open_specs.items():
+            if key in seen_keys:
+                continue
+            rf = eff_open_fields.get(key) or fields.get(key)
+            if rf is not None and rf.status in ("conflict", "single_source"):
+                priority2.append((spec.weight * (1 - rf.confidence), spec))
+                seen_keys.add(key)
+
         for key, spec in specs.items():
+            if key in seen_keys:
+                continue
+            if key in _GENERIC_NOISY_CORE_HOLES and key not in custom_keys:
+                continue
             rf = fields.get(key)
-            if rf is None or rf.status in ("unknown", "single_source", "conflict"):
-                out.append((spec.weight * (1 - (rf.confidence if rf else 0.0)), spec))
-        return [s for _, s in sorted(out, key=lambda t: -t[0])]
+            if rf is not None and rf.status in ("conflict", "single_source"):
+                priority2.append((spec.weight * (1 - rf.confidence), spec))
+                seen_keys.add(key)
+
+        priority1.sort(key=lambda t: -t[0])
+        priority2.sort(key=lambda t: -t[0])
+        return [s for _, s in priority1] + [s for _, s in priority2]
 
     # ---------- assemble ----------
     def assemble_output(
@@ -1074,6 +1413,7 @@ class Pipeline:
         raw_valid_claims: list[Claim] = []
         extra_claims: list[Claim] = []
         extra_raw_keys: dict[str, str] = {}
+        open_obs: list[OpenObservation] = []
         penalized_urls: set[str] = set()
         logged_neg_urls: set[str] = set()
         template_stats: dict[tuple[str, str], list[int]] = {}
@@ -1250,34 +1590,33 @@ class Pipeline:
                             custom_specs=custom_specs,
                             extra_claims_out=extra_claims,
                             extra_raw_keys_out=extra_raw_keys,
+                            open_obs_out=open_obs,
                             sink=sink,
                             trace_builder=trace_builder,
                         )
                         raw_valid_claims = prefilter_claims(claims, specs, trace.events)
                         cluster_reasons: dict[str, set[str]] = {}
-                        clusters = assign_clusters(
-                            raw_valid_claims + extra_claims,
-                            page_texts={p.url: p.text for p in pages},
-                            policy=self.policy,
-                            reasons_out=cluster_reasons,
-                        )
-                        for c in raw_valid_claims:
-                            c.independence_cluster = clusters.get(c.url)
-                        for c in extra_claims:
-                            c.independence_cluster = clusters.get(c.url)
-                        trace_builder.copy_clusters = {k: sorted(v) for k, v in cluster_reasons.items()}
                         source_w: dict[str, float] = {}
-                        new_fields = truth_discovery(
+                        new_fields, promoted_specs, promoted_claims, extra_fields = self._resolve_open_attributes(
+                            open_obs,
+                            extra_claims,
+                            penalized_urls,
+                            h.category,
                             raw_valid_claims,
                             specs,
-                            self.ledger,
-                            h.category,
-                            weights_out=source_w,
-                            calibrator=self.config.calibrator,
+                            pages,
+                            source_w_out=source_w,
+                            cluster_reasons_out=cluster_reasons,
+                            extra_raw_keys_out=extra_raw_keys,
                         )
+                        trace_builder.copy_clusters = {k: sorted(v) for k, v in cluster_reasons.items()}
+                        effective_specs = {**specs, **promoted_specs}
                         prev_fields = {**prev_out.core, **prev_out.attributes}
+                        for pk, pf in prev_out.attributes.items():
+                            if pk not in effective_specs and pf.status == "verified":
+                                effective_specs[pk] = AttrSpec(key=pk, section="attributes", kind="string", weight=0.6)
                         merged_fields: dict[str, ResolvedField] = {}
-                        for k in specs:
+                        for k in effective_specs:
                             pf = prev_fields.get(k)
                             nf = new_fields.get(k)
                             if pf is not None and pf.status == "verified":
@@ -1286,16 +1625,15 @@ class Pipeline:
                                 merged_fields[k] = nf
                             elif pf is not None:
                                 merged_fields[k] = pf
-                        extra_fields = self._resolve_extra(extra_claims, penalized_urls, h.category, source_w)
                         for ek, erf in prev_out.extra.items():
                             if ek not in extra_fields and erf.status == "verified":
                                 extra_fields[ek] = erf
                         out = self.assemble_output(
                             anchor,
                             h,
-                            specs,
+                            effective_specs,
                             pages,
-                            raw_valid_claims,
+                            raw_valid_claims + promoted_claims,
                             merged_fields,
                             fresh_offers,
                             images or list(prev_out.media.get("images", [])),
@@ -1316,11 +1654,15 @@ class Pipeline:
                         trace_builder.record_round(1, {"mode": "refresh", "pages": len(pages), "claims": len(raw_valid_claims)})
                         run_trace = trace_builder.build()
                         out.__dict__["_run_trace"] = run_trace
+                        persist_extra = {
+                            **extra_fields,
+                            **{k: merged_fields[k] for k in promoted_specs if k in merged_fields},
+                        }
                         await self._persist_after_run(
                             out,
                             h,
                             run_trace,
-                            extra_fields,
+                            persist_extra,
                             extra_raw_keys,
                             template_stats,
                             existing_product_id=rec.product_id,
@@ -1338,9 +1680,9 @@ class Pipeline:
                         state = {
                             "hypothesis": h,
                             "anchor": anchor,
-                            "specs": specs,
+                            "specs": effective_specs,
                             "pages": pages,
-                            "claims": raw_valid_claims,
+                            "claims": raw_valid_claims + promoted_claims,
                             "fields": merged_fields,
                             "warnings": list(out.warnings),
                             "unresolved": list(out.unresolved),
@@ -1356,6 +1698,7 @@ class Pipeline:
                             "page_kinds": page_kinds,
                             "llm_extracted_urls": llm_extracted_urls,
                             "mode": "refresh",
+                            "extra": extra_fields,
                             "pkg_product_id": rec.product_id,
                         }
                         return out, state
@@ -1408,6 +1751,7 @@ class Pipeline:
                 custom_specs=custom_specs,
                 extra_claims_out=extra_claims,
                 extra_raw_keys_out=extra_raw_keys,
+                open_obs_out=open_obs,
                 sink=sink,
                 trace_builder=trace_builder,
             )
@@ -1459,25 +1803,19 @@ class Pipeline:
                             best_pages.sort(key=lambda kv: -kv[1])
                             anchor.supporting_urls.append(best_pages[0][0])
 
-            cluster_reasons = {}
-            clusters = assign_clusters(
-                claims + extra_claims,
-                page_texts={p.url: p.text for p in pages},
-                policy=self.policy,
-                reasons_out=cluster_reasons,
-            )
-            for c in claims:
-                c.independence_cluster = clusters.get(c.url)
-            for c in extra_claims:
-                c.independence_cluster = clusters.get(c.url)
-            source_w = {}
-            fields = truth_discovery(
+            cluster_reasons: dict[str, set[str]] = {}
+            source_w: dict[str, float] = {}
+            fields, promoted_specs, promoted_claims, extra_fields = self._resolve_open_attributes(
+                open_obs,
+                extra_claims,
+                penalized_urls,
+                h.category,
                 claims,
                 specs,
-                self.ledger,
-                h.category,
-                weights_out=source_w,
-                calibrator=self.config.calibrator,
+                pages,
+                source_w_out=source_w,
+                cluster_reasons_out=cluster_reasons,
+                extra_raw_keys_out=extra_raw_keys,
             )
             trace_builder.record_round(1, {"claims": len(claims), "pages": len(pages), "fields": {k: v.status for k, v in fields.items()}})
             await sink.emit("round_completed", {"round": 1, "fields": {k: v.status for k, v in fields.items()}}, stage="harvest")
@@ -1486,10 +1824,34 @@ class Pipeline:
 
             # hole-driven rounds
             while rounds < self.budget.max_rounds and (time.monotonic() - t0) < self.budget.max_seconds:
-                holes = self.holes(fields, specs)[:10]
-                if not holes:
-                    break
+                open_fields = {k: v for k, v in fields.items() if k in promoted_specs} if (self.config.open_attributes and h.category == "generic") else None
+                holes = self.holes(
+                    fields,
+                    specs,
+                    category=h.category,
+                    custom_specs=custom_specs,
+                    open_fields=open_fields,
+                    open_specs=promoted_specs if open_fields is not None else None,
+                )[:10]
                 queries: list[QueryVariant] = []
+                if h.category == "generic":
+                    non_empty_attrs = sum(
+                        1
+                        for k, rf in fields.items()
+                        if rf.status != "unknown"
+                        and ((k in specs and specs[k].section == "attributes") or k in promoted_specs)
+                    )
+                    if non_empty_attrs < 4:
+                        for q in generic_discovery_queries(
+                            anchor.brand,
+                            anchor.model or h.raw,
+                            mpn=anchor.identifiers.mpn,
+                            langs=anchor.langs,
+                        ):
+                            queries.append(q)
+                            trace.search_log["_generic_discovery"].append(q.text)
+                if not holes and not queries:
+                    break
                 for spec in holes:
                     for q in hole_queries(
                         anchor.brand,
@@ -1534,6 +1896,7 @@ class Pipeline:
                     custom_specs=custom_specs,
                     extra_claims_out=extra_claims,
                     extra_raw_keys_out=extra_raw_keys,
+                    open_obs_out=open_obs,
                     sink=sink,
                     trace_builder=trace_builder,
                 )
@@ -1543,24 +1906,18 @@ class Pipeline:
                 offers += no
                 images += ni
                 cluster_reasons = {}
-                clusters = assign_clusters(
-                    claims + extra_claims,
-                    page_texts={p.url: p.text for p in pages},
-                    policy=self.policy,
-                    reasons_out=cluster_reasons,
-                )
-                for c in claims:
-                    c.independence_cluster = clusters.get(c.url)
-                for c in extra_claims:
-                    c.independence_cluster = clusters.get(c.url)
                 source_w = {}
-                fields = truth_discovery(
+                fields, promoted_specs, promoted_claims, extra_fields = self._resolve_open_attributes(
+                    open_obs,
+                    extra_claims,
+                    penalized_urls,
+                    h.category,
                     claims,
                     specs,
-                    self.ledger,
-                    h.category,
-                    weights_out=source_w,
-                    calibrator=self.config.calibrator,
+                    pages,
+                    source_w_out=source_w,
+                    cluster_reasons_out=cluster_reasons,
+                    extra_raw_keys_out=extra_raw_keys,
                 )
                 rounds += 1
                 conf = {k: f.confidence for k, f in fields.items()}
@@ -1575,6 +1932,9 @@ class Pipeline:
             await sink.emit("stage_changed", {"stage": "truth"}, stage="truth")
             trace_builder.copy_clusters = {k: sorted(v) for k, v in cluster_reasons.items()}
 
+            effective_specs = {**specs, **promoted_specs}
+            effective_claims = claims + promoted_claims
+
             # judge unresolved conflicts before assembly
             if self.judge is not None and self.judge.available():
                 await sink.emit("stage_changed", {"stage": "judge"}, stage="judge")
@@ -1586,8 +1946,8 @@ class Pipeline:
                 fields = await self.judge.adjudicate_conflicts(
                     anchor.canonical_name,
                     fields,
-                    claims,
-                    specs,
+                    effective_claims,
+                    effective_specs,
                     max_calls=self.budget.max_judge_calls,
                     trace=trace,
                     on_judged=_on_judged,
@@ -1607,7 +1967,6 @@ class Pipeline:
                     )
                     await sink.emit("conflict_judged", dec, stage="judge")
 
-            extra_fields = self._resolve_extra(extra_claims, penalized_urls, h.category, source_w)
             offers = [o for o in offers if o.get("url") not in penalized_urls]
 
             await sink.emit(
@@ -1621,9 +1980,9 @@ class Pipeline:
             out = self.assemble_output(
                 anchor,
                 h,
-                specs,
+                effective_specs,
                 pages,
-                claims,
+                effective_claims,
                 fields,
                 offers,
                 images,
@@ -1640,15 +1999,15 @@ class Pipeline:
 
             # learn: ledger update
             claims_by_field: dict[str, list[Claim]] = defaultdict(list)
-            for c in claims:
+            for c in effective_claims:
                 claims_by_field[c.field].append(c)
             canonical_ctx_by_field: dict[str, str | None] = {
-                f: active_canonical_context(specs[f], fcs)
+                f: active_canonical_context(effective_specs[f], fcs)
                 for f, fcs in claims_by_field.items()
-                if f in specs
+                if f in effective_specs
             }
             from .normalize import equivalent
-            for c in claims:
+            for c in effective_claims:
                 rf = fields.get(c.field)
                 if not rf or rf.status not in ("verified", "single_source"):
                     continue
@@ -1656,7 +2015,8 @@ class Pipeline:
                     continue
                 if is_secondary_context_claim(c, canonical_ctx_by_field.get(c.field)):
                     continue
-                self.ledger.update(c.domain, h.category, c.field, equivalent(rf.value, c.value, specs[c.field]))
+                if c.field in effective_specs:
+                    self.ledger.update(c.domain, h.category, c.field, equivalent(rf.value, c.value, effective_specs[c.field]))
 
             # Update template hit stats (at least one verified field produced)
             if template_stats and any(rf.status == "verified" for rf in fields.values()):
@@ -1673,8 +2033,12 @@ class Pipeline:
             run_trace = trace_builder.build()
             out.__dict__["_run_trace"] = run_trace
 
+            persist_extra = {
+                **extra_fields,
+                **{k: fields[k] for k in promoted_specs if k in fields},
+            }
             saved_pid = await self._persist_after_run(
-                out, h, run_trace, extra_fields, extra_raw_keys, template_stats
+                out, h, run_trace, persist_extra, extra_raw_keys, template_stats
             )
 
             await sink.emit(
@@ -1693,9 +2057,9 @@ class Pipeline:
             state = {
                 "hypothesis": h,
                 "anchor": anchor,
-                "specs": specs,
+                "specs": effective_specs,
                 "pages": pages,
-                "claims": claims,
+                "claims": effective_claims,
                 "fields": fields,
                 "warnings": list(out.warnings),
                 "unresolved": list(out.unresolved),
